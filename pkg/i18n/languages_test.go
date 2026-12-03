@@ -57,3 +57,14 @@ func TestIsSupportedUILanguage(t *testing.T) {
 	assert.Equal(t, []string{"en", "zh-TW", "zh-CN"}, SupportedUILanguages())
 	assert.Equal(t, LanguageEnglish, DefaultUILanguage)
 }
+
+func TestUILanguageNativeName(t *testing.T) {
+	assert.Equal(t, "English", UILanguageNativeName(LanguageEnglish))
+	assert.Equal(t, "繁體中文", UILanguageNativeName(LanguageTraditionalChinese))
+	assert.Equal(t, "简体中文", UILanguageNativeName(LanguageSimplifiedChinese))
+	assert.Equal(t, "fr", UILanguageNativeName("fr"))
+
+	for _, lang := range SupportedUILanguages() {
+		assert.NotEqual(t, lang, UILanguageNativeName(lang), "%s has no native name", lang)
+	}
+}

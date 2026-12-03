@@ -223,6 +223,41 @@ func TestContextTForChat(t *testing.T) {
 	assert.Equal(t, "Hello", withoutResolver.TForChat(-100, "hello"))
 }
 
+func TestContextInvalidateLanguage(t *testing.T) {
+	l, i := newLanguageTestDeps(t)
+
+	resolver := newFakeResolver(map[int64]string{-100: "zh-TW", -200: "zh-CN"})
+
+	c := NewContext(nil, messageUpdate(-100, "supergroup", "en"), l, i, nil)
+	c.SetLanguageResolver(resolver.resolve)
+
+	assert.Equal(t, "哈囉", c.T("hello"))
+	assert.Equal(t, "你好", c.TForChat(-200, "hello"))
+
+	// The group switches to Simplified Chinese: the memoized value stays
+	// until it is invalidated.
+	resolver.languages[-100] = "zh-CN"
+
+	assert.Equal(t, "哈囉", c.T("hello"))
+	assert.Equal(t, 1, resolver.calls[-100])
+
+	c.InvalidateLanguage(-100)
+	assert.Equal(t, "你好", c.T("hello"))
+	assert.Equal(t, "zh-CN", c.Language())
+	assert.Equal(t, 2, resolver.calls[-100])
+
+	// Other chats keep their memoized language.
+	assert.Equal(t, "你好", c.TForChat(-200, "hello"))
+	assert.Equal(t, 1, resolver.calls[-200])
+
+	// Invalidating an unknown chat, or a context without a resolver, is a
+	// no-op.
+	c.InvalidateLanguage(-999)
+	withoutResolver := NewContext(nil, messageUpdate(-100, "group", "en"), l, i, nil)
+	withoutResolver.InvalidateLanguage(-100)
+	assert.Equal(t, "en", withoutResolver.Language())
+}
+
 func TestDispatcherPassesLanguageResolver(t *testing.T) {
 	l, i := newLanguageTestDeps(t)
 

@@ -65,6 +65,12 @@ func NewDispatcher() func(logger *logger.Logger, i18n *i18n.I18n) *Dispatcher {
 			{Command: d.startCommandHandler.Command(), HelpMessage: d.startCommandHandler.CommandHelp, Handler: NewHandler(d.startCommandHandler.handle)},
 		})
 		d.OnCallbackQuery("nop", NewHandler(func(ctx *Context) (Response, error) {
+			// Header buttons do nothing, but the query is still answered so
+			// that Telegram clients stop showing a loading indicator.
+			if ctx.Update.CallbackQuery != nil {
+				ctx.Bot.MayRequest(tgbotapi.NewCallback(ctx.Update.CallbackQuery.ID, ""))
+			}
+
 			return nil, nil
 		}))
 

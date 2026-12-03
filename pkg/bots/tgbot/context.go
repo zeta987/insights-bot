@@ -229,6 +229,18 @@ func (c *Context) LanguageForChat(chatID int64) string {
 	return language
 }
 
+// InvalidateLanguage drops the memoized UI language of chatID, so the next
+// T, TForChat, Language or LanguageForChat call asks the language resolver
+// again. Call it right after changing a group's language (for example with
+// tgchats.SetUILanguage) when the same context goes on to render text in
+// the new language.
+func (c *Context) InvalidateLanguage(chatID int64) {
+	c.languageMutex.Lock()
+	defer c.languageMutex.Unlock()
+
+	delete(c.chatLanguages, chatID)
+}
+
 // chat returns the chat of the update without the nil dereferences of
 // tgbotapi.Update.FromChat, and also covers member and join request
 // updates.

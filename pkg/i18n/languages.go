@@ -30,6 +30,26 @@ func SupportedUILanguages() []string {
 	return append([]string(nil), supportedUILanguages...)
 }
 
+// uiLanguageNativeNames are the names of the UI languages written in the
+// languages themselves, so a reader can find their own language whatever
+// the current UI language is.
+var uiLanguageNativeNames = map[string]string{
+	LanguageEnglish:            "English",
+	LanguageTraditionalChinese: "繁體中文",
+	LanguageSimplifiedChinese:  "简体中文",
+}
+
+// UILanguageNativeName returns the native name of a canonical UI language
+// code, such as "繁體中文" for zh-TW. Unsupported codes return the code
+// unchanged.
+func UILanguageNativeName(code string) string {
+	if name, ok := uiLanguageNativeNames[code]; ok {
+		return name
+	}
+
+	return code
+}
+
 // IsSupportedUILanguage reports whether code is exactly one of the
 // canonical UI language codes. The comparison is case-sensitive so that
 // only values written by this package are accepted.
