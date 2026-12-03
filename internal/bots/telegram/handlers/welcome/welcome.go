@@ -138,7 +138,6 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 	chatID := c.Update.MyChatMember.Chat.ID
 	chatType := telegram.ChatType(c.Update.MyChatMember.Chat.Type)
 	chatTitle := c.Update.MyChatMember.Chat.Title
-	language := c.Update.MyChatMember.From.LanguageCode
 
 	hasJoinedBefore, err := h.tgchats.HasJoinedGroupsBefore(chatID, chatTitle)
 	if err != nil {
@@ -147,7 +146,6 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 			zap.Int64("chat_id", chatID),
 			zap.String("chat_title", chatTitle),
 			zap.String("chat_type", string(chatType)),
-			zap.String("language", language),
 		)
 
 		return
@@ -156,22 +154,25 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 		return
 	}
 
-	err = h.tgchats.SetLanguageForGroups(chatID, chatType, chatTitle, language)
+	// New groups start in English until an admin changes the UI language.
+	// Writing the row also marks the group as joined, so a later member
+	// status change does not send the welcome again. The inviter's own
+	// Telegram language is deliberately not stored.
+	err = h.tgchats.SetUILanguage(chatID, chatType, chatTitle, i18n.DefaultUILanguage)
 	if err != nil {
-		h.logger.Error("failed to set language for groups",
+		h.logger.Error("failed to initialize UI language for groups",
 			zap.Error(err),
 			zap.Int64("chat_id", chatID),
 			zap.String("chat_title", chatTitle),
 			zap.String("chat_type", string(chatType)),
-			zap.String("language", language),
 		)
 	}
 
 	msg := tgbotapi.NewMessage(
 		chatID,
 		h.i18n.TWithLanguage(
-			language,
-			"modules.telegram.welcome.messageNormalGroup",
+			h.tgchats.ResolveUILanguage(chatID),
+			welcomeMessageKey(chatType),
 			i18n.M{
 				"Username": c.Bot.Self.UserName,
 			},
@@ -181,4 +182,14 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 	msg.ParseMode = tgbotapi.ModeHTML
 
 	c.Bot.MaySend(msg)
+}
+
+// welcomeMessageKey picks the supergroup welcome for supergroups and the
+// normal group welcome, which explains the missing message links, otherwise.
+func welcomeMessageKey(chatType telegram.ChatType) string {
+	if chatType == telegram.ChatTypeSuperGroup {
+		return "modules.telegram.welcome.messageSuperGroup"
+	}
+
+	return "modules.telegram.welcome.messageNormalGroup"
 }
