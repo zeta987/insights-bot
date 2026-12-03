@@ -302,9 +302,15 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 // message had before the edit must never reach a recap: the stored text is
 // replaced at once, the rows are marked edited so earlier recaps of them are
 // not reused, and an edit that leaves nothing to record turns the message
-// into a tombstone.
+// into a tombstone. The /recap_forwarded batch of a private chat keeps its
+// own copy, which is replaced or removed the same way.
 func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if message == nil || message.Chat == nil {
+		return nil
+	}
+	// Live location updates arrive as edits many times a minute. A message
+	// with nothing recordable was never stored, so there is nothing to do.
+	if !m.mayHaveBeenRecorded(message) {
 		return nil
 	}
 
@@ -316,11 +322,11 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if err != nil {
 		// The earlier text must not outlive the edit, even when the new one
 		// cannot be recorded.
-		if tombstoneErr := m.TombstoneTelegramChatHistories(chatID, []int64{messageID}); tombstoneErr != nil {
-			return errors.Join(err, tombstoneErr)
-		}
-
-		return err
+		return errors.Join(
+			err,
+			m.syncPrivateForwardedReplayEdit(message, ""),
+			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+		)
 	}
 	if replyText == "" {
 		m.logger.Debug("edited message has nothing to record, tombstoning it",
@@ -328,9 +334,13 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 			zap.Int64("message_id", messageID),
 		)
 
-		return m.TombstoneTelegramChatHistories(chatID, []int64{messageID})
+		return errors.Join(
+			m.syncPrivateForwardedReplayEdit(message, ""),
+			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+		)
 	}
 
+	batchErr := m.syncPrivateForwardedReplayEdit(message, replyText)
 	text := forwardPrefixed(message, replyText)
 
 	unlock := m.lockHistoryWrites()
@@ -342,7 +352,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	unlock()
 
 	if err != nil {
-		return err
+		return errors.Join(err, batchErr)
 	}
 
 	m.logger.Debug("updated one message",
@@ -355,7 +365,16 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 		m.media.enqueue(message)
 	}
 
-	return nil
+	return batchErr
+}
+
+// mayHaveBeenRecorded reports whether a stored copy of message can exist: it
+// has text, a caption, or media that composeHistoryText records when media
+// understanding is on. Every attachment that can carry a caption is such
+// media, so the answer does not depend on media understanding, and an edit
+// that removes a caption still clears the stored one.
+func (m *Model) mayHaveBeenRecorded(message *tgbotapi.Message) bool {
+	return message.Text != "" || message.Caption != "" || m.messageMediaPart(message) != nil
 }
 
 // writeHistoryText stores the enriched text of a message. Enrichment is not
@@ -512,7 +531,29 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 	return strings.Join(lines, "\n"), nextVirtualID
 }
 
+// recapSnapshotMargin covers the gap between the updated_at an edit or a
+// removal stamps and the commit of its transaction: histories read in that
+// gap still carry the earlier text.
+const recapSnapshotMargin = time.Second
+
+// recapSnapshotAt returns the created_at of a recap of histories read just
+// now. A recap is reused only while none of its messages has updated_at at or
+// after its created_at, so stamping the time the histories were read, instead
+// of the time the recap was saved, keeps edits made while the recap was
+// generated from leaving pre-edit text reusable.
+func recapSnapshotAt() int64 {
+	return time.Now().Add(-recapSnapshotMargin).UnixMilli()
+}
+
+// SummarizeChatHistories summarizes histories and saves the recap. Callers
+// read histories right before calling, with no network call in between.
 func (m *Model) SummarizeChatHistories(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	return m.summarizeChatHistoriesAt(recapSnapshotAt(), chatID, chatType, histories)
+}
+
+// summarizeChatHistoriesAt is SummarizeChatHistories for histories whose
+// snapshot time was taken by the caller; see recapSnapshotAt.
+func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
 	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories)
 	if err != nil {
@@ -544,6 +585,7 @@ func (m *Model) SummarizeChatHistories(chatID int64, chatType telegram.ChatType,
 		SetModelName(modelName).
 		SetFirstMessageID(firstMessageID).
 		SetLastMessageID(lastMessageID).
+		SetCreatedAt(snapshotAt).
 		Save(context.Background())
 	if err != nil {
 		return uuid.Nil, make([]string, 0), recapTrace, err

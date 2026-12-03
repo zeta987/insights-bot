@@ -74,10 +74,15 @@ type reusableRecap struct {
 // recap. When earlier recaps of the same chat cover part of the window, only
 // the other messages are summarized and the results are merged. When there is
 // nothing to reuse, reuse is turned off, or merging fails, every message is
-// summarized as SummarizeChatHistories does.
+// summarized as SummarizeChatHistories does. Callers read histories right
+// before calling, with no network call in between.
 func (m *Model) SummarizeChatHistoriesReusingRecaps(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (*ManualRecapResult, error) {
+	// Taken before any model call, so the fallback after a failed merge is
+	// stamped with the time the histories were read too.
+	snapshotAt := recapSnapshotAt()
+
 	if m.config != nil && m.config.OpenAI.ChatHistoriesRecapReuseEnabled && len(histories) > 0 {
-		result, err := m.summarizeReusingRecaps(chatID, chatType, histories)
+		result, err := m.summarizeReusingRecaps(snapshotAt, chatID, chatType, histories)
 		if err != nil {
 			m.logger.Warn("♻️ failed to reuse earlier recaps, summarizing every message",
 				zap.Int64("chat_id", chatID),
@@ -88,7 +93,7 @@ func (m *Model) SummarizeChatHistoriesReusingRecaps(chatID int64, chatType teleg
 		}
 	}
 
-	logID, summaries, trace, err := m.SummarizeChatHistories(chatID, chatType, histories)
+	logID, summaries, trace, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +114,7 @@ func (m *Model) GenRecapCondensed(chatID int64, histories []*ent.ChatHistories, 
 
 // summarizeReusingRecaps returns nil without an error when no earlier recap
 // can be reused.
-func (m *Model) summarizeReusingRecaps(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (*ManualRecapResult, error) {
+func (m *Model) summarizeReusingRecaps(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (*ManualRecapResult, error) {
 	candidates, err := m.findReusableRecapCandidates(chatID, histories)
 	if err != nil {
 		return nil, fmt.Errorf("find earlier recaps: %w", err)
@@ -139,7 +144,7 @@ func (m *Model) summarizeReusingRecaps(chatID int64, chatType telegram.ChatType,
 		zap.Int("uncovered_messages", len(uncovered)),
 	)
 
-	return m.mergeReusedRecaps(chatID, chatType, histories, chosen, uncovered, reuse)
+	return m.mergeReusedRecaps(snapshotAt, chatID, chatType, histories, chosen, uncovered, reuse)
 }
 
 func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatHistories) ([]*ent.LogChatHistoriesRecap, error) {
@@ -168,10 +173,13 @@ func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatH
 }
 
 // noMessageEditedSinceRecap keeps recaps none of whose messages was edited or
-// removed after the recap was written, since such a recap may still carry
-// the earlier text. Removed messages stay as tombstones, so they are found
-// here although recap windows leave them out. updated_at only moves on edits
-// and removals; media enrichment leaves it alone.
+// removed since the recap's histories were read, since such a recap may still
+// carry the earlier text. A recap's created_at is the time its histories were
+// read, minus recapSnapshotMargin, and an edit stamped at that very
+// millisecond may not have been seen, so it counts as later. Removed messages
+// stay as tombstones, so they are found here although recap windows leave
+// them out. updated_at only moves on edits and removals; media enrichment
+// leaves it alone.
 func noMessageEditedSinceRecap() predicate.LogChatHistoriesRecap {
 	return func(s *sql.Selector) {
 		builder := sql.Dialect(s.Dialect())
@@ -184,7 +192,7 @@ func noMessageEditedSinceRecap() predicate.LogChatHistoriesRecap {
 					sql.ColumnsEQ(histories.C(chathistories.FieldChatID), s.C(logchathistoriesrecap.FieldChatID)),
 					sql.ColumnsGTE(histories.C(chathistories.FieldMessageID), s.C(logchathistoriesrecap.FieldFirstMessageID)),
 					sql.ColumnsLTE(histories.C(chathistories.FieldMessageID), s.C(logchathistoriesrecap.FieldLastMessageID)),
-					sql.ColumnsGT(histories.C(chathistories.FieldUpdatedAt), s.C(logchathistoriesrecap.FieldCreatedAt)),
+					sql.ColumnsGTE(histories.C(chathistories.FieldUpdatedAt), s.C(logchathistoriesrecap.FieldCreatedAt)),
 				)),
 		))
 	}
@@ -365,6 +373,7 @@ func stripRecapMarkers(markdown string) string {
 }
 
 func (m *Model) mergeReusedRecaps(
+	snapshotAt int64,
 	chatID int64,
 	chatType telegram.ChatType,
 	histories []*ent.ChatHistories,
@@ -428,7 +437,7 @@ func (m *Model) mergeReusedRecaps(
 		return nil, errors.New("merged recap is empty after sanitizing")
 	}
 
-	logID, err := m.saveReusedRecap(chatID, histories, strings.Join(parts, "\n\n"), resolved, usage, m.recapModelName(trace), len(chosen))
+	logID, err := m.saveReusedRecap(snapshotAt, chatID, histories, strings.Join(parts, "\n\n"), resolved, usage, m.recapModelName(trace), len(chosen))
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +520,10 @@ func (m *Model) mergeRecapParts(chatID int64, parts []string, trace *openai.Reca
 	return merged, usage, err
 }
 
+// saveReusedRecap stores a merged recap stamped with snapshotAt; see
+// recapSnapshotAt.
 func (m *Model) saveReusedRecap(
+	snapshotAt int64,
 	chatID int64,
 	histories []*ent.ChatHistories,
 	inputs string,
@@ -536,6 +548,7 @@ func (m *Model) saveReusedRecap(
 		SetFirstMessageID(firstMessageID).
 		SetLastMessageID(lastMessageID).
 		SetReusedRecapCount(reusedRecaps).
+		SetCreatedAt(snapshotAt).
 		Save(context.Background())
 	if err != nil {
 		return uuid.Nil, err
