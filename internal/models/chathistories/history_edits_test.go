@@ -232,6 +232,37 @@ func TestTombstoneTelegramChatHistoriesClearsSeveralMessages(t *testing.T) {
 	assert.Equal(t, []int64{4, 5}, windowMessageIDs(t, chatID))
 }
 
+func TestUpdateOneTelegramChatHistoryTombstonesAnEditItCannotCompose(t *testing.T) {
+	summarizeErr := errors.New("summarizer unavailable")
+	openAI := &openaimock.MockClient{}
+	openAI.SummarizeOneChatHistoryReturns(nil, summarizeErr)
+
+	// The shared model's mock must keep its zero answers for other tests.
+	failing := &Model{logger: model.logger, ent: model.ent, openAI: openAI, linkprev: model.linkprev, redis: model.redis}
+	chatID := newEditTestChat(t)
+
+	require.NoError(t, failing.SaveOneTelegramChatHistory(newEditTestMessage(chatID, 1, "short secret")))
+	require.NoError(t, failing.SaveOneTelegramChatHistory(newEditTestMessage(chatID, 2, "unrelated")))
+	require.Zero(t, openAI.SummarizeOneChatHistoryCallCount())
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	// Texts of 300 runes or more are summarized before they are stored.
+	err := failing.UpdateOneTelegramChatHistory(newEditTestMessage(chatID, 1, strings.Repeat("長", 300)))
+	require.ErrorIs(t, err, summarizeErr)
+	assert.Equal(t, 1, openAI.SummarizeOneChatHistoryCallCount())
+
+	tombstone := storedHistory(t, chatID, 1)
+	assert.Empty(t, tombstone.Text, "the earlier text does not outlive an edit that cannot be recorded")
+	assert.Greater(t, tombstone.UpdatedAt, int64(1))
+
+	untouched := storedHistory(t, chatID, 2)
+	assert.Equal(t, "unrelated", untouched.Text)
+	assert.Equal(t, int64(1), untouched.UpdatedAt)
+
+	assert.Equal(t, []int64{2}, windowMessageIDs(t, chatID))
+}
+
 func TestMayHaveBeenRecordedDoesNotDependOnMediaUnderstanding(t *testing.T) {
 	mediaModel, _, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "", nil }, nil)
 
