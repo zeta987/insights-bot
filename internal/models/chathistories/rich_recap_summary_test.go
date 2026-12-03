@@ -152,6 +152,40 @@ func TestRichRecapHeadingPreservesCompleteGroupName(t *testing.T) {
 	require.Equal(t, "# 【每日】聊天回顾", richRecapHeading(simplified, "每日"))
 }
 
+func TestRichRecapHeadingOnlyUnwrapsOneBracketPair(t *testing.T) {
+	expected := map[string]map[string]string{
+		i18n.LanguageEnglish: {
+			// One pair around a name loses the brackets.
+			"【 每日 】": "# Chat recap: 每日",
+			// Two pairs, an empty pair, a pair inside the name or an
+			// unclosed pair are kept as they are.
+			"【公告】【閒聊】": "# Chat recap: 【公告】【閒聊】",
+			"【】":       "# Chat recap: 【】",
+			"【 】":      "# Chat recap: 【 】",
+			"【A【B】】":   "# Chat recap: 【A【B】】",
+			"【公告":      "# Chat recap: 【公告",
+		},
+		i18n.LanguageTraditionalChinese: {
+			"【 每日 】":   "# 【每日】聊天回顧",
+			"【公告】【閒聊】": "# 【【公告】【閒聊】】聊天回顧",
+			"【】":       "# 【【】】聊天回顧",
+			"【 】":      "# 【【 】】聊天回顧",
+			"【A【B】】":   "# 【【A【B】】】聊天回顧",
+			"【公告":      "# 【【公告】聊天回顧",
+		},
+	}
+
+	for _, language := range testedRecapLanguages {
+		t.Run(language, func(t *testing.T) {
+			locale := testRecapLocale(t, language)
+
+			for title, heading := range expected[language] {
+				require.Equal(t, heading, richRecapHeading(locale, title), title)
+			}
+		})
+	}
+}
+
 func TestRichRecapUserMentionLocalizesUnknownUser(t *testing.T) {
 	require.Equal(t, "Unknown user", richRecapUserMention(testRecapLocale(t, i18n.LanguageEnglish), " ", 0))
 	require.Equal(t, "[未知使用者](tg://user?id=7)", richRecapUserMention(testRecapLocale(t, i18n.LanguageTraditionalChinese), "", 7))
