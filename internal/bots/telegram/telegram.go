@@ -44,6 +44,7 @@ type NewBotParam struct {
 func NewBot() func(param NewBotParam) (*tgbot.BotService, error) {
 	return func(param NewBotParam) (*tgbot.BotService, error) {
 		dispatcher := param.Dispatcher
+		dispatcher.SetLanguageResolver(param.TgChats.ResolveUILanguage)
 		dispatcher.Use(middlewares.RecordMessage(param.ChatHistories, param.TgChats))
 		dispatcher.Use(middlewares.SyncWithEditedMessage(param.ChatHistories))
 

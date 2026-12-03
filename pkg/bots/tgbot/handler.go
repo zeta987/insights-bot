@@ -132,7 +132,10 @@ func processExceptionError(ctx *Context, chatID int64, e ExceptionError) Respons
 		"reply_message_id": e.replyToMessageID,
 	}).Errorf("encountered an exception error: %v", e.err)
 
-	message := lo.Ternary(e.message != "", e.message, "发生了一些错误，请稍后再试")
+	message := e.message
+	if message == "" {
+		message = ctx.T("system.errors.unexpected")
+	}
 	if e.editMessage != nil && e.editMessage.MessageID != 0 {
 		return NewEditMessageText(chatID, e.editMessage.MessageID, message)
 	}
@@ -188,7 +191,7 @@ func processError(ctx *Context, err error) Response {
 
 		ctx.Abort()
 
-		return NewMessage(chatID, "发生了一些错误，请稍后再试")
+		return NewMessage(chatID, ctx.T("system.errors.unexpected"))
 	}
 }
 
