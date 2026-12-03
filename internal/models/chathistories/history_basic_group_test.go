@@ -16,7 +16,13 @@ import (
 func storeTestHistory(t *testing.T, chatID int64, chatType telegram.ChatType, messageID, repliedToMessageID int64, text, repliedToText string) {
 	t.Helper()
 
-	sentAt := time.Now().Add(-time.Minute)
+	storeTestHistorySentAt(t, chatID, chatType, messageID, repliedToMessageID, text, repliedToText, time.Now().Add(-time.Minute))
+}
+
+// storeTestHistorySentAt records one message of a chat with the given type,
+// sent at sentAt and last written at updatedAt 1.
+func storeTestHistorySentAt(t *testing.T, chatID int64, chatType telegram.ChatType, messageID, repliedToMessageID int64, text, repliedToText string, sentAt time.Time) {
+	t.Helper()
 
 	_, err := model.ent.ChatHistories.Create().
 		SetChatID(chatID).

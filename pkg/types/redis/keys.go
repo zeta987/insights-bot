@@ -41,6 +41,14 @@ const (
 	RecapSubscribeRecapStartCommandContext1 Key = "recap/subscribe_recap/start_command_context/%s"
 )
 
+// Chat migration keys.
+
+const (
+	// ChatMigration1 is the key for the marker of a supergroup that was upgraded from a basic group, a JSON object of from_chat_id and migrated_at_ms.
+	// params: supergroup chat id
+	ChatMigration1 Key = "chat_migration/%d"
+)
+
 // Common keys.
 
 const (
