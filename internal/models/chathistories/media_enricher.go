@@ -254,7 +254,7 @@ func (e *mediaEnricher) process(ctx context.Context, key string) {
 // message.
 func (e *mediaEnricher) resolve(ctx context.Context, message *tgbotapi.Message) {
 	if part := e.model.messageMediaPart(message); part != nil && part.describe != "" {
-		e.once(ctx, part.cacheKey, part.cacheTTL, func() (string, error) {
+		e.once(ctx, part.cacheKey, part.cacheTTL, func() (string, bool, error) {
 			return e.describePart(ctx, part)
 		})
 	}
@@ -290,7 +290,7 @@ func (e *mediaEnricher) resolve(ctx context.Context, message *tgbotapi.Message) 
 			continue
 		}
 
-		e.once(ctx, part.cacheKey, part.cacheTTL, func() (string, error) {
+		e.once(ctx, part.cacheKey, part.cacheTTL, func() (string, bool, error) {
 			return e.describePart(ctx, part)
 		})
 	}
@@ -298,8 +298,10 @@ func (e *mediaEnricher) resolve(ctx context.Context, message *tgbotapi.Message) 
 
 // once runs produce for a cache key unless another worker is already doing so
 // or the cache already has an answer, then stores the result. Failures are
-// remembered briefly so a burst of the same sticker costs one attempt.
-func (e *mediaEnricher) once(ctx context.Context, cacheKey string, ttl time.Duration, produce func() (string, error)) {
+// remembered briefly so a burst of the same sticker costs one attempt, and so
+// are provisional descriptions, which stand in for a file the model did not
+// take: the next repost tries the file itself again.
+func (e *mediaEnricher) once(ctx context.Context, cacheKey string, ttl time.Duration, produce func() (string, bool, error)) {
 	e.mu.Lock()
 	if wait, running := e.inflight[cacheKey]; running {
 		e.mu.Unlock()
@@ -327,7 +329,7 @@ func (e *mediaEnricher) once(ctx context.Context, cacheKey string, ttl time.Dura
 		return
 	}
 
-	description, err := produce()
+	description, provisional, err := produce()
 	if err != nil {
 		e.model.logger.Warn("failed to describe media", zap.String("key", cacheKey), zap.Error(err))
 
@@ -338,21 +340,23 @@ func (e *mediaEnricher) once(ctx context.Context, cacheKey string, ttl time.Dura
 		return
 	}
 
-	e.model.mediaCacheSet(cacheKey, description, ttl)
+	e.model.mediaCacheSet(cacheKey, description, lo.Ternary(provisional, mediaFailureTTL, ttl))
 }
 
 // describePart downloads the file of a media part and describes it. Files that
 // are not media are turned into text first; images go through describeImage;
-// anything the model cannot read falls back on the still thumbnail.
-func (e *mediaEnricher) describePart(ctx context.Context, part *mediaPart) (string, error) {
+// anything the model cannot read or does not take falls back on the still
+// thumbnail. provisional is true when the thumbnail stands in for a file the
+// model did not take.
+func (e *mediaEnricher) describePart(ctx context.Context, part *mediaPart) (string, bool, error) {
 	maxBytes := e.model.mediaMaxFileBytes()
 	if int64(part.fileSize) > maxBytes {
-		return "", fmt.Errorf("file is %d bytes, over the %d byte limit", part.fileSize, maxBytes)
+		return "", false, fmt.Errorf("file is %d bytes, over the %d byte limit", part.fileSize, maxBytes)
 	}
 
 	data, mimeType, err := e.download(ctx, part.fileID, maxBytes)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	request := openai.MediaDescriptionRequest{Kind: part.describe, MimeType: mimeType, Data: data, Hint: part.hint}
@@ -361,42 +365,75 @@ func (e *mediaEnricher) describePart(ctx context.Context, part *mediaPart) (stri
 	case documentAsText:
 		text, err := documentText(data)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 
 		request.MimeType, request.Data = "text/plain", []byte(text)
 	case documentAsOfficeText:
 		text, err := extractOfficeText(data, part.fileName)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 
 		request.MimeType, request.Data = "text/plain", []byte(text)
 	case documentUnsupported, documentAsFile:
 		if request.MimeType == "" {
-			return "", errors.New("unsupported file type")
+			return "", false, errors.New("unsupported file type")
 		}
 	}
 
 	if strings.HasPrefix(request.MimeType, "image/") {
-		return e.describeImage(ctx, request, part.repaint)
+		description, err := e.describeImage(ctx, request, part.repaint)
+
+		return description, false, err
 	}
 
 	description, err := e.model.openAI.DescribeMedia(ctx, request)
 	if err == nil && request.Kind == openai.MediaKindSticker && part.thumbnailFileID != "" {
-		return e.reviewVideoSticker(ctx, request, part.thumbnailFileID, description)
+		description, err = e.reviewVideoSticker(ctx, request, part.thumbnailFileID, description)
+
+		return description, false, err
 	}
 
-	if !errors.Is(err, openai.ErrMediaUnreadable) || part.thumbnailFileID == "" {
-		return description, err
+	if err == nil || part.thumbnailFileID == "" || ctx.Err() != nil {
+		return description, false, err
 	}
 
-	thumbnail, thumbnailMimeType, err := e.download(ctx, part.thumbnailFileID, maxBytes)
+	if errors.Is(err, openai.ErrMediaUnreadable) {
+		// The model looked at the file and could not make it out, so its
+		// thumbnail is the best there is.
+		description, err = e.describeThumbnail(ctx, part, request)
+
+		return description, false, err
+	}
+
+	// The model did not take the file: it may not read this format, such as a
+	// video sent to a model that only reads images, or the call failed.
+	e.model.logger.Warn("media model did not take the file, describing its thumbnail instead",
+		zap.String("kind", string(request.Kind)),
+		zap.String("mime_type", request.MimeType),
+		zap.Error(err),
+	)
+
+	description, thumbnailErr := e.describeThumbnail(ctx, part, request)
+	if thumbnailErr != nil {
+		// Only the first error is wrapped: a thumbnail the model could not read
+		// must not mark a file it never saw as unreadable.
+		return "", false, fmt.Errorf("%w; thumbnail fallback: %v", err, thumbnailErr)
+	}
+
+	return description, true, nil
+}
+
+// describeThumbnail describes the still thumbnail of a media part in place of
+// its file.
+func (e *mediaEnricher) describeThumbnail(ctx context.Context, part *mediaPart, request openai.MediaDescriptionRequest) (string, error) {
+	thumbnail, mimeType, err := e.download(ctx, part.thumbnailFileID, e.model.mediaMaxFileBytes())
 	if err != nil {
 		return "", err
 	}
 
-	request.Data, request.MimeType = thumbnail, thumbnailMimeType
+	request.Data, request.MimeType = thumbnail, mimeType
 	if request.Kind != openai.MediaKindSticker {
 		// A single frame of a GIF or video reads as a photo.
 		request.Kind = openai.MediaKindPhoto

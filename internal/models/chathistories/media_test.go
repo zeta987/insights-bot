@@ -23,6 +23,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/configs"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai/openaimock"
+	"github.com/nekomeowww/insights-bot/pkg/types/redis"
 )
 
 type fakeTelegramFileSource struct {
@@ -110,6 +111,16 @@ func storedHistoryText(t *testing.T, chatID int64, messageID int) string {
 	require.NoError(t, err)
 
 	return history.Text
+}
+
+// mediaCacheTTL returns how long a media description stays cached.
+func mediaCacheTTL(t *testing.T, mediaModel *Model, key string) time.Duration {
+	t.Helper()
+
+	seconds, err := mediaModel.redis.Do(context.Background(), mediaModel.redis.B().Ttl().Key(redis.MediaDescription1.Format(key)).Build()).AsInt64()
+	require.NoError(t, err)
+
+	return time.Duration(seconds) * time.Second
 }
 
 func cleanupMediaChat(t *testing.T, chatID int64) {
@@ -575,4 +586,87 @@ func TestMediaEnricherFallsBackOnGIFThumbnail(t *testing.T) {
 	_, fallback := mock.DescribeMediaArgsForCall(1)
 	require.Equal(t, openai.MediaKindPhoto, fallback.Kind, "a single frame is described as a photo")
 	require.Equal(t, "image/jpeg", fallback.MimeType)
+}
+
+// errVideoRejected is what a gateway answers when the media model reads
+// images but not video.
+var errVideoRejected = errors.New("error, status code: 400, message: video input is not supported")
+
+func newRejectedVideoMessage(chatID int64, uniqueID string) *tgbotapi.Message {
+	message := newMediaTestMessage(chatID, 1)
+	message.Video = &tgbotapi.Video{
+		FileID:       "laser.mp4",
+		FileUniqueID: uniqueID,
+		Duration:     12,
+		Thumbnail:    &tgbotapi.PhotoSize{FileID: "laser-thumb.jpg"},
+	}
+
+	return message
+}
+
+func TestMediaEnricherFallsBackOnThumbnailWhenModelRejectsVideo(t *testing.T) {
+	mediaModel, mock, _ := newMediaTestModel(t, func(request openai.MediaDescriptionRequest) (string, error) {
+		if request.MimeType == "video/mp4" {
+			return "", errVideoRejected
+		}
+
+		return "貓咪追逐雷射光點", nil
+	}, nil)
+
+	chatID := -time.Now().UnixNano()
+	cleanupMediaChat(t, chatID)
+
+	videoID := uniqueMediaID()
+	require.NoError(t, mediaModel.SaveOneTelegramChatHistory(newRejectedVideoMessage(chatID, videoID)))
+
+	mediaModel.media.start()
+	t.Cleanup(func() { _ = mediaModel.media.stop(context.Background()) })
+
+	require.Eventually(t, func() bool {
+		return storedHistoryText(t, chatID, 1) == "[video 0:12: 貓咪追逐雷射光點]"
+	}, 10*time.Second, 50*time.Millisecond)
+
+	require.Equal(t, 2, mock.DescribeMediaCallCount())
+
+	_, fallback := mock.DescribeMediaArgsForCall(1)
+	require.Equal(t, openai.MediaKindPhoto, fallback.Kind, "a single frame is described as a photo")
+	require.Equal(t, "image/jpeg", fallback.MimeType)
+
+	ttl := mediaCacheTTL(t, mediaModel, mediaCacheKey(chatID, "video", videoID))
+	require.Positive(t, ttl)
+	require.LessOrEqual(t, ttl, mediaFailureTTL, "a frame standing in for the video is kept only briefly")
+}
+
+func TestMediaEnricherKeepsRejectionWhenThumbnailIsUnreadable(t *testing.T) {
+	mediaModel, mock, _ := newMediaTestModel(t, func(request openai.MediaDescriptionRequest) (string, error) {
+		if request.MimeType == "video/mp4" {
+			return "", errVideoRejected
+		}
+
+		return "", openai.ErrMediaUnreadable
+	}, nil)
+
+	chatID := -time.Now().UnixNano()
+	cleanupMediaChat(t, chatID)
+
+	videoID := uniqueMediaID()
+	videoKey := mediaCacheKey(chatID, "video", videoID)
+
+	require.NoError(t, mediaModel.SaveOneTelegramChatHistory(newRejectedVideoMessage(chatID, videoID)))
+
+	mediaModel.media.start()
+	t.Cleanup(func() { _ = mediaModel.media.stop(context.Background()) })
+
+	require.Eventually(t, func() bool {
+		_, state := mediaModel.mediaCacheGet(videoKey)
+
+		return state == mediaCacheFailed
+	}, 10*time.Second, 50*time.Millisecond)
+
+	require.Equal(t, "[video 0:12]", storedHistoryText(t, chatID, 1))
+	require.Equal(t, 2, mock.DescribeMediaCallCount())
+
+	ttl := mediaCacheTTL(t, mediaModel, videoKey)
+	require.Positive(t, ttl)
+	require.LessOrEqual(t, ttl, mediaFailureTTL, "the video was never read, so its failure is not cached as unreadable")
 }
