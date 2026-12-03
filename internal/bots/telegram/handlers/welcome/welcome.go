@@ -168,10 +168,12 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 		)
 	}
 
+	// c.Language() resolves groups through tgchats.ResolveUILanguage, and
+	// keeps the sender's own language when the update is a private chat.
 	msg := tgbotapi.NewMessage(
 		chatID,
 		h.i18n.TWithLanguage(
-			h.tgchats.ResolveUILanguage(chatID),
+			c.Language(),
 			welcomeMessageKey(chatType),
 			i18n.M{
 				"Username": c.Bot.Self.UserName,
