@@ -2,9 +2,11 @@ package chathistories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -62,6 +64,9 @@ type Model struct {
 	redis    *datastore.Redis
 	// media is nil unless media understanding is enabled.
 	media *mediaEnricher
+	// historyWriteMu orders edits against tombstones when there is no media
+	// enricher; with one, its writeMu does that instead.
+	historyWriteMu sync.Mutex
 }
 
 func NewModel() func(NewModelParams) (*Model, error) {
@@ -293,49 +298,76 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 	return nil
 }
 
+// UpdateOneTelegramChatHistory records an edit of a message. The text the
+// message had before the edit must never reach a recap: the stored text is
+// replaced at once, the rows are marked edited so earlier recaps of them are
+// not reused, and an edit that leaves nothing to record turns the message
+// into a tombstone.
 func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
-	if message == nil {
+	if message == nil || message.Chat == nil {
 		return nil
 	}
 
-	// A message still waiting for media enrichment is written by that job.
-	if m.media != nil && m.media.replaceIfQueued(message) {
-		return nil
+	chatID, messageID := message.Chat.ID, int64(message.MessageID)
+
+	// Replies keep a copy of the message rendered without the forwarded-from
+	// prefix, so one composition serves both.
+	replyText, needsMedia, err := m.composeHistoryText(message, false)
+	if err != nil {
+		// The earlier text must not outlive the edit, even when the new one
+		// cannot be recorded.
+		if tombstoneErr := m.TombstoneTelegramChatHistories(chatID, []int64{messageID}); tombstoneErr != nil {
+			return errors.Join(err, tombstoneErr)
+		}
+
+		return err
+	}
+	if replyText == "" {
+		m.logger.Debug("edited message has nothing to record, tombstoning it",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+		)
+
+		return m.TombstoneTelegramChatHistories(chatID, []int64{messageID})
 	}
 
-	text, needsMedia, err := m.composeHistoryText(message, true)
+	text := forwardPrefixed(message, replyText)
+
+	unlock := m.lockHistoryWrites()
+	// A message still waiting for media enrichment is described in this
+	// version by the queued job, which rewrites the text written here.
+	queued := m.media != nil && m.media.replaceIfQueued(message)
+	err = m.storeEditedHistory(chatID, messageID, text, replyText)
+
+	unlock()
+
 	if err != nil {
 		return err
 	}
-	if text == "" {
-		m.logger.Warn("message text is empty")
-		return nil
-	}
 
-	if m.media != nil {
-		m.media.writeMu.Lock()
-		err = m.writeHistoryText(message, text)
-		m.media.writeMu.Unlock()
-	} else {
-		err = m.writeHistoryText(message, text)
-	}
-	if err != nil {
-		return err
-	}
+	m.logger.Debug("updated one message",
+		zap.Int64("chat_id", chatID),
+		zap.Int64("message_id", messageID),
+		zap.String("text", strings.ReplaceAll(text, "\n", " ")),
+	)
 
-	if needsMedia && m.media != nil {
+	if needsMedia && !queued && m.media != nil {
 		m.media.enqueue(message)
 	}
 
 	return nil
 }
 
+// writeHistoryText stores the enriched text of a message. Enrichment is not
+// an edit, so updated_at is left alone, and a tombstone is never written to:
+// a removed message must not come back.
 func (m *Model) writeHistoryText(message *tgbotapi.Message, text string) error {
 	err := m.ent.ChatHistories.
 		Update().
 		Where(
 			chathistories.ChatID(message.Chat.ID),
 			chathistories.MessageID(int64(message.MessageID)),
+			chathistories.TextNEQ(""),
 		).
 		SetText(text).
 		Exec(context.Background())
@@ -400,6 +432,9 @@ func (m *Model) FindLast12HourChatHistories(chatID int64) ([]*ent.ChatHistories,
 	return m.FindChatHistoriesByTimeBefore(chatID, 12*time.Hour)
 }
 
+// FindChatHistoriesByTimeBefore returns the recordable messages of a chat sent
+// within before. Tombstones, the empty rows left by removed messages and by
+// edits with nothing to record, are left out.
 func (m *Model) FindChatHistoriesByTimeBefore(chatID int64, before time.Duration) ([]*ent.ChatHistories, error) {
 	m.logger.Info("querying chat histories", zap.Int64("chat_id", chatID))
 
@@ -408,6 +443,7 @@ func (m *Model) FindChatHistoriesByTimeBefore(chatID int64, before time.Duration
 		Where(
 			chathistories.ChatID(chatID),
 			chathistories.ChattedAtGT(time.Now().Add(-before).UnixMilli()),
+			chathistories.TextNEQ(""),
 		).
 		Order(
 			chathistories.ByMessageID(sql.OrderAsc()),

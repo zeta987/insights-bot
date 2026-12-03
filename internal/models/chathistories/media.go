@@ -425,12 +425,20 @@ func (m *Model) composeHistoryText(message *tgbotapi.Message, withForwardPrefix 
 	}
 
 	if withForwardPrefix {
-		if message.ForwardFrom != nil {
-			text = fmt.Sprintf("[forwarded from %s]: %s", tgbot.FullNameFromFirstAndLastName(message.ForwardFrom.FirstName, message.ForwardFrom.LastName), text)
-		} else if message.ForwardFromChat != nil {
-			text = fmt.Sprintf("[forwarded from %s]: %s", message.ForwardFromChat.Title, text)
-		}
+		text = forwardPrefixed(message, text)
 	}
 
 	return text, needsMedia, nil
+}
+
+// forwardPrefixed adds the forwarded-from prefix of message to text.
+func forwardPrefixed(message *tgbotapi.Message, text string) string {
+	if message.ForwardFrom != nil {
+		return fmt.Sprintf("[forwarded from %s]: %s", tgbot.FullNameFromFirstAndLastName(message.ForwardFrom.FirstName, message.ForwardFrom.LastName), text)
+	}
+	if message.ForwardFromChat != nil {
+		return fmt.Sprintf("[forwarded from %s]: %s", message.ForwardFromChat.Title, text)
+	}
+
+	return text
 }
