@@ -60,7 +60,7 @@ modules:
 
         如果還有疑問，可以透過以下方式：
 
-        1. 執行說明指令 /help@{{.Username}} 查看支援的指令；
+        1. 執行說明指令 /help@{{.Username}} 檢視支援的指令；
         2. 前往 Bot 的<a href="https://github.com/nekomeowww/insights-bot">開源儲存庫</a>提交 Issue 詢問開發者。
 
         祝你使用愉快！
@@ -82,7 +82,7 @@ modules:
 
         如果還有疑問，可以透過以下方式：
 
-        1. 執行說明指令 /help@{{.Username}} 查看支援的指令；
+        1. 執行說明指令 /help@{{.Username}} 檢視支援的指令；
         2. 前往 Bot 的<a href="https://github.com/nekomeowww/insights-bot">開源儲存庫</a>提交 Issue 詢問開發者。
 
         祝你使用愉快！
