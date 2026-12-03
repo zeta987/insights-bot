@@ -83,6 +83,35 @@ func TestSendRichRecapParts(t *testing.T) {
 	assert.Nil(t, second.ReplyMarkup)
 }
 
+func TestSendRichRecapPartsWithoutReplyMarkupSendsNoKeyboard(t *testing.T) {
+	sender := &fakeSender{}
+
+	_, err := SendRichRecapParts(sender, Config{ChatID: -100123, Parts: []string{"first", "second"}})
+	require.NoError(t, err)
+	require.Len(t, sender.richConfigs, 2)
+
+	for _, config := range sender.richConfigs {
+		assert.Nil(t, config.ReplyMarkup)
+	}
+}
+
+func TestSendRichRecapPartsWithoutReplyMarkupSendsNoKeyboardInPlainFallback(t *testing.T) {
+	sender := &fakeSender{
+		richErrors: []error{&tgbotapi.Error{
+			Code:    400,
+			Message: "Bad Request: can't parse entities: malformed markdown",
+		}},
+	}
+
+	_, err := SendRichRecapParts(sender, Config{ChatID: -100123, Parts: []string{"**first**", "**second**"}})
+	require.NoError(t, err)
+	require.Len(t, sender.plain, 2)
+
+	for _, config := range sender.plain {
+		assert.Nil(t, config.ReplyMarkup)
+	}
+}
+
 func TestSendRichRecapPartsFallsBackToPlainTextForFormattingBadRequest(t *testing.T) {
 	sender := &fakeSender{
 		richErrors: []error{&tgbotapi.Error{
