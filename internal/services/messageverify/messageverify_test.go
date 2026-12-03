@@ -17,6 +17,7 @@ import (
 
 	"github.com/nekomeowww/insights-bot/ent"
 	"github.com/nekomeowww/insights-bot/internal/configs"
+	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
@@ -168,12 +169,15 @@ func TestRemoveDeletedResolvesAgainWhenEverythingIsDeleted(t *testing.T) {
 	rpc := newSupergroupRPC(1, 2)
 	service := newConnectedTestService(t, rpc)
 
-	require.NoError(t, service.store.setChannelAccessHash(context.Background(), testChannelID, testAccessHash))
+	// An earlier check saw message 3, so 1 and 2 lie in the supergroup's range.
+	_, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 3))
+	require.NoError(t, err)
+	require.Equal(t, 1, rpc.getChannelsCalls)
 
 	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
 	require.NoError(t, err)
 	assert.Empty(t, kept)
-	assert.Equal(t, 1, rpc.getChannelsCalls, "the cached hash was confirmed first")
+	assert.Equal(t, 2, rpc.getChannelsCalls, "the cached hash was confirmed first")
 	assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, messageIDs: []int64{1, 2}}}, service.tombstoner.recorded())
 
 	// When the bot lost access, confirming fails and nothing is tombstoned.
@@ -222,6 +226,170 @@ func TestRemoveDeletedTombstonesBasicGroupMessagesOnlyInTheCheckedChat(t *testin
 	assert.Equal(t, []*ent.ChatHistories{histories[0], histories[2], histories[3]}, kept, "the other group's row is kept as it is")
 	assert.Equal(t, [][]int{{6, unowned, 8}}, rpc.recordedBatches(), "only the checked chat is asked about")
 	assert.Equal(t, []tombstoneCall{{chatID: testBasicGroupChatID, messageIDs: []int64{unowned}}}, service.tombstoner.recorded())
+}
+
+// testMigratedAt is when the fake supergroup was upgraded from the fake basic
+// group, in Unix milliseconds.
+const testMigratedAt = int64(1_700_000_000_000)
+
+func withTestMigration(service *testService) {
+	service.tombstoner.migrations = map[int64]chathistories.ChatMigration{
+		testSupergroupChatID: {FromChatID: testBasicGroupChatID, MigratedAt: testMigratedAt},
+	}
+}
+
+func TestRemoveDeletedSkipsRowsCarriedOverFromABasicGroup(t *testing.T) {
+	// The supergroup has no messages 900 and 901, so Telegram would answer
+	// them with messageEmpty, and its message 2 is another message than the
+	// carried-over message 2 of the basic group.
+	rpc := newSupergroupRPC(2, 900, 901)
+	service := newConnectedTestService(t, rpc)
+	withTestMigration(service)
+
+	carried := newHistoriesSentAt(testSupergroupChatID, testMigratedAt-60_000, 2, 900)
+	carried = append(carried, newHistoriesSentAt(testSupergroupChatID, testMigratedAt, 901)...)
+	sent := newHistoriesSentAt(testSupergroupChatID, testMigratedAt+60_000, 2, 3, 4)
+	histories := append(append([]*ent.ChatHistories{}, carried...), sent...)
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.NoError(t, err)
+
+	assert.Equal(t, []*ent.ChatHistories{carried[0], carried[1], carried[2], sent[1], sent[2]}, kept,
+		"carried-over rows are kept, also the one sharing an ID with a deleted message")
+	assert.Equal(t, [][]int{{2, 3, 4}}, rpc.recordedBatches(), "carried-over rows are never checked")
+	assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, migratedAt: testMigratedAt, messageIDs: []int64{2}}}, service.tombstoner.recorded(),
+		"the tombstone leaves the carried-over rows alone")
+}
+
+func TestRemoveDeletedWithOnlyCarriedOverRowsAsksNothing(t *testing.T) {
+	rpc := newSupergroupRPC(900)
+	service := newConnectedTestService(t, rpc)
+	withTestMigration(service)
+
+	histories := newHistoriesSentAt(testSupergroupChatID, testMigratedAt-1, 900, 901)
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.NoError(t, err)
+	assert.Equal(t, histories, kept)
+	assert.Empty(t, rpc.recordedBatches())
+	assert.Zero(t, rpc.getChannelsCalls)
+	assert.Empty(t, service.tombstoner.recorded())
+}
+
+func TestRemoveDeletedFailsOpenWhenTheMigrationMarkerCannotBeRead(t *testing.T) {
+	rpc := newSupergroupRPC(900)
+	service := newConnectedTestService(t, rpc)
+	service.tombstoner.migrationErr = errors.New("redis is down")
+
+	histories := newHistories(testSupergroupChatID, 2, 900)
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.ErrorContains(t, err, "redis is down")
+	assert.Equal(t, histories, kept, "nothing is checked without knowing which rows were carried over")
+	assert.Empty(t, rpc.recordedBatches())
+	assert.Empty(t, service.tombstoner.recorded())
+
+	// Basic groups have no marker to look for.
+	basicGroup := newConnectedTestService(t, newBasicGroupRPC(1))
+	basicGroup.tombstoner.migrationErr = errors.New("redis is down")
+
+	kept, err = basicGroup.RemoveDeleted(context.Background(), testBasicGroupChatID, telegram.ChatTypeGroup, newHistories(testBasicGroupChatID, 1, 2))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, messageIDsOf(kept))
+}
+
+func TestRemoveDeletedTrustsAnAllEmptyAnswerOnlyWithinTheKnownRange(t *testing.T) {
+	t.Run("NoMarkSeenYet", func(t *testing.T) {
+		// Rows carried over by an upgrade that left no marker look like this:
+		// IDs the supergroup never had, all answered with messageEmpty.
+		rpc := newSupergroupRPC(900, 901)
+		service := newConnectedTestService(t, rpc)
+
+		histories := newHistories(testSupergroupChatID, 900, 901)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.NoError(t, err, "keeping them is not a failure")
+		assert.Equal(t, histories, kept)
+		assert.Empty(t, service.tombstoner.recorded())
+		assert.Equal(t, 1, rpc.getChannelsCalls, "a freshly resolved hash is not resolved again")
+		assert.Equal(t, 1, service.logs.FilterMessageSnippet("every checked message came back empty").Len())
+	})
+
+	t.Run("CachedHashIsConfirmedFirst", func(t *testing.T) {
+		rpc := newSupergroupRPC(900, 901)
+		service := newConnectedTestService(t, rpc)
+		require.NoError(t, service.store.setChannelAccessHash(context.Background(), testChannelID, testAccessHash))
+
+		histories := newHistories(testSupergroupChatID, 900, 901)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.NoError(t, err)
+		assert.Equal(t, histories, kept)
+		assert.Equal(t, 1, rpc.getChannelsCalls)
+		assert.Len(t, rpc.recordedBatches(), 1, "the confirmed hash is the same, so the answer stands")
+		assert.Empty(t, service.tombstoner.recorded())
+	})
+
+	t.Run("BelowTheMarkMeansDeleted", func(t *testing.T) {
+		rpc := newSupergroupRPC(899, 900, 901)
+		service := newConnectedTestService(t, rpc)
+		require.NoError(t, service.store.raiseChannelTopMessageID(context.Background(), testChannelID, 900))
+
+		histories := newHistories(testSupergroupChatID, 899, 900, 901)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{901}, messageIDsOf(kept))
+		assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, messageIDs: []int64{899, 900}}}, service.tombstoner.recorded())
+	})
+
+	t.Run("APresentMessageAnchorsTheAnswer", func(t *testing.T) {
+		// The newest messages of a window are checked as well, as long as
+		// something in the answer exists.
+		rpc := newSupergroupRPC(5, 6)
+		service := newConnectedTestService(t, rpc)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 4, 5, 6))
+		require.NoError(t, err)
+		assert.Equal(t, []int64{4}, messageIDsOf(kept))
+		assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, messageIDs: []int64{5, 6}}}, service.tombstoner.recorded())
+
+		top, found, err := service.store.channelTopMessageID(context.Background(), testChannelID)
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, 4, top)
+	})
+
+	t.Run("WithAMarkerEveryCheckedIDBelongsToTheSupergroup", func(t *testing.T) {
+		rpc := newSupergroupRPC(5, 6)
+		service := newConnectedTestService(t, rpc)
+		withTestMigration(service)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistoriesSentAt(testSupergroupChatID, testMigratedAt+1_000, 5, 6))
+		require.NoError(t, err)
+		assert.Empty(t, kept)
+		assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, migratedAt: testMigratedAt, messageIDs: []int64{5, 6}}}, service.tombstoner.recorded())
+	})
+}
+
+func TestRemoveDeletedSeesOnlyMessagesTelegramReturned(t *testing.T) {
+	rpc := newSupergroupRPC(4)
+	rpc.missing[6] = true
+	service := newConnectedTestService(t, rpc)
+
+	_, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 3, 4, 6))
+	require.NoError(t, err)
+
+	top, _, err := service.store.channelTopMessageID(context.Background(), testChannelID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, top, "a missing message counts as present but was not seen")
+
+	_, err = service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+	require.NoError(t, err)
+
+	top, _, err = service.store.channelTopMessageID(context.Background(), testChannelID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, top, "an older check never lowers the mark")
 }
 
 func TestRemoveDeletedFailsOnMessagesOfAnotherChat(t *testing.T) {

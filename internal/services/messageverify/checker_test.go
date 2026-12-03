@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/insights-bot/ent"
+	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 )
 
 func TestClassify(t *testing.T) {
@@ -23,11 +24,12 @@ func TestClassify(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name      string
-		result    tg.MessagesMessagesClass
-		requested []int
-		deleted   []int
-		err       error
+		name       string
+		result     tg.MessagesMessagesClass
+		requested  []int
+		deleted    []int
+		topPresent int
+		err        error
 	}{
 		{
 			name: "OnlyMessageEmptyIsDeleted",
@@ -37,14 +39,21 @@ func TestClassify(t *testing.T) {
 				&tg.MessageService{ID: 3, PeerID: peer},
 				emptyWithPeer(4, peer),
 			}},
-			requested: []int{1, 2, 3, 4},
-			deleted:   []int{2, 4},
+			requested:  []int{1, 2, 3, 4},
+			deleted:    []int{2, 4},
+			topPresent: 3,
 		},
 		{
-			name:      "MissingIDsArePresent",
+			name:      "MissingIDsArePresentButNotSeen",
 			result:    &tg.MessagesChannelMessages{Messages: []tg.MessageClass{&tg.MessageEmpty{ID: 2}}},
 			requested: []int{1, 2, 3},
 			deleted:   []int{2},
+		},
+		{
+			name:       "UnrequestedMessagesAreNotSeen",
+			result:     &tg.MessagesChannelMessages{Messages: []tg.MessageClass{&tg.Message{ID: 1, PeerID: peer}, &tg.Message{ID: 9, PeerID: peer}}},
+			requested:  []int{1},
+			topPresent: 1,
 		},
 		{
 			name:      "UnrequestedEmptyIsIgnored",
@@ -77,16 +86,17 @@ func TestClassify(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			deleted, err := classify(tc.result, tc.requested, peer)
+			result, err := classify(tc.result, tc.requested, peer)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
-				assert.Nil(t, deleted)
+				assert.Zero(t, result)
 
 				return
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, tc.deleted, deleted)
+			assert.Equal(t, tc.deleted, result.deleted)
+			assert.Equal(t, tc.topPresent, result.topPresent)
 		})
 	}
 }
@@ -152,8 +162,18 @@ func TestCheckableMessageIDs(t *testing.T) {
 	histories := newHistories(testSupergroupChatID, 7, 3, 7, 0, -4, math.MaxInt32, math.MaxInt32+1, 5)
 	histories = append(histories, nil, &ent.ChatHistories{ChatID: testSupergroupChatID + 1, MessageID: 11})
 
-	assert.Equal(t, []int{3, 5, 7, math.MaxInt32}, checkableMessageIDs(testSupergroupChatID, histories))
-	assert.Empty(t, checkableMessageIDs(testBasicGroupChatID, histories))
+	assert.Equal(t, []int{3, 5, 7, math.MaxInt32}, checkableMessageIDs(testSupergroupChatID, histories, nil))
+	assert.Empty(t, checkableMessageIDs(testBasicGroupChatID, histories, nil))
+
+	// Rows carried over from a basic group are never checked, even when a
+	// message of the supergroup has the same ID.
+	migration := &chathistories.ChatMigration{FromChatID: testBasicGroupChatID, MigratedAt: 1_000}
+	migrated := newHistoriesSentAt(testSupergroupChatID, 999, 900, 2)
+	migrated = append(migrated, newHistoriesSentAt(testSupergroupChatID, 1_000, 901)...)
+	migrated = append(migrated, newHistoriesSentAt(testSupergroupChatID, 1_001, 2, 3)...)
+
+	assert.Equal(t, []int{2, 3}, checkableMessageIDs(testSupergroupChatID, migrated, migration))
+	assert.Equal(t, []int{2, 3, 900, 901}, checkableMessageIDs(testSupergroupChatID, migrated, nil))
 }
 
 func TestInBatches(t *testing.T) {
@@ -166,26 +186,27 @@ func TestInBatches(t *testing.T) {
 
 	var sizes []int
 
-	deleted, err := c.inBatches(ids, func(batch []int) ([]int, error) {
+	result, err := c.inBatches(ids, func(batch []int) (checkResult, error) {
 		sizes = append(sizes, len(batch))
 
-		return batch[:1], nil
+		return checkResult{deleted: batch[:1], topPresent: batch[1]}, nil
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []int{100, 100, 50}, sizes)
-	assert.Equal(t, []int{1, 101, 201}, deleted)
+	assert.Equal(t, []int{1, 101, 201}, result.deleted)
+	assert.Equal(t, 202, result.topPresent)
 
 	calls := 0
 
-	deleted, err = c.inBatches(ids, func(batch []int) ([]int, error) {
+	result, err = c.inBatches(ids, func(batch []int) (checkResult, error) {
 		calls++
 		if calls == 2 {
-			return nil, errTestRPC
+			return checkResult{}, errTestRPC
 		}
 
-		return batch, nil
+		return checkResult{deleted: batch}, nil
 	})
 	require.ErrorIs(t, err, errTestRPC)
-	assert.Nil(t, deleted, "a failed batch fails the whole run")
+	assert.Zero(t, result, "a failed batch fails the whole run")
 	assert.Equal(t, 2, calls)
 }

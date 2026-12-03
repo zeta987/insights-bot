@@ -13,22 +13,26 @@ import (
 
 var _ session.Storage = (*redisStore)(nil)
 
-// accessHashCache keeps the access hash of every supergroup the bot account
-// checked messages in, so most checks need a single request.
-type accessHashCache interface {
+// channelCache keeps what the bot account learned about every supergroup it
+// checked messages in: the access hash, so most checks need a single request,
+// and the highest message ID Telegram showed present there.
+type channelCache interface {
 	channelAccessHash(ctx context.Context, channelID int64) (int64, bool, error)
 	setChannelAccessHash(ctx context.Context, channelID, accessHash int64) error
+	channelTopMessageID(ctx context.Context, channelID int64) (int, bool, error)
+	raiseChannelTopMessageID(ctx context.Context, channelID int64, messageID int) error
 }
 
-// redisStore keeps the MTProto session and the supergroup access hashes of
-// the bot account in Redis, under the bot ID taken from the bot token. Both
-// are secrets of the bot account: never log them.
+// redisStore keeps the MTProto session and what the bot account learned
+// about supergroups in Redis, under the bot ID taken from the bot token. The
+// session and the access hashes are secrets of the bot account: never log
+// them.
 type redisStore struct {
 	client rueidis.Client
 	botID  int64
 }
 
-var _ accessHashCache = (*redisStore)(nil)
+var _ channelCache = (*redisStore)(nil)
 
 func newRedisStore(client rueidis.Client, botID int64) *redisStore {
 	return &redisStore{client: client, botID: botID}
@@ -40,6 +44,10 @@ func (s *redisStore) sessionKey() string {
 
 func (s *redisStore) accessHashesKey() string {
 	return redis.MTProtoBotChannelAccessHashes1.Format(s.botID)
+}
+
+func (s *redisStore) topMessageIDsKey() string {
+	return redis.MTProtoBotChannelTopMessageIDs1.Format(s.botID)
 }
 
 // LoadSession implements session.Storage.
@@ -85,17 +93,42 @@ func (s *redisStore) setChannelAccessHash(ctx context.Context, channelID, access
 		Build()).Error()
 }
 
+// channelTopMessageID returns the highest message ID Telegram showed present
+// in a supergroup, if one was recorded.
+func (s *redisStore) channelTopMessageID(ctx context.Context, channelID int64) (int, bool, error) {
+	score, err := s.client.Do(ctx, s.client.B().Zscore().Key(s.topMessageIDsKey()).Member(strconv.FormatInt(channelID, 10)).Build()).AsFloat64()
+	if rueidis.IsRedisNil(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+
+	return int(score), true, nil
+}
+
+// raiseChannelTopMessageID records messageID as the highest message ID seen
+// present in a supergroup, unless a higher one is recorded. ZADD GT keeps
+// concurrent checks from lowering it; message IDs fit a score exactly.
+func (s *redisStore) raiseChannelTopMessageID(ctx context.Context, channelID int64, messageID int) error {
+	return s.client.Do(ctx, s.client.B().Zadd().Key(s.topMessageIDsKey()).Gt().ScoreMember().
+		ScoreMember(float64(messageID), strconv.FormatInt(channelID, 10)).
+		Build()).Error()
+}
+
 // wipeSession forgets the session, so the next connection logs in again.
 func (s *redisStore) wipeSession(ctx context.Context) error {
 	return s.client.Do(ctx, s.client.B().Del().Key(s.sessionKey()).Build()).Error()
 }
 
-// wipe forgets the session and the access hashes. Each key is deleted on its
-// own, as a Redis cluster may keep them on different nodes.
+// wipe forgets the session and everything learned about supergroups. Each
+// key is deleted on its own, as a Redis cluster may keep them on different
+// nodes.
 func (s *redisStore) wipe(ctx context.Context) error {
 	results := s.client.DoMulti(ctx,
 		s.client.B().Del().Key(s.sessionKey()).Build(),
 		s.client.B().Del().Key(s.accessHashesKey()).Build(),
+		s.client.B().Del().Key(s.topMessageIDsKey()).Build(),
 	)
 
 	errs := make([]error, 0, len(results))
