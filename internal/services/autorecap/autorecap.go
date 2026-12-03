@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/nekomeowww/fo"
@@ -231,18 +232,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	}
 
 	// 獲取聊天歷史
-	var histories []*ent.ChatHistories
-	var findErr error
-
-	switch hours {
-	case 6:
-		histories, findErr = m.chathistories.FindLast6HourChatHistories(chatID)
-	case 8:
-		histories, findErr = m.chathistories.FindLast8HourChatHistories(chatID)
-	case 12:
-		histories, findErr = m.chathistories.FindLast12HourChatHistories(chatID)
-	}
-
+	window, findErr := m.chathistories.FindRecapWindow(chatID, time.Duration(hours)*time.Hour)
 	if findErr != nil {
 		m.logger.Error(fmt.Sprintf("failed to find last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),
@@ -253,6 +243,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 		return
 	}
 
+	histories := window.Histories
 	if len(histories) <= 5 {
 		m.logger.Warn("no enough chat histories")
 		return
@@ -266,7 +257,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	locale := chathistories.NewRecapLocale(m.i18n, m.tgchats.ResolveUILanguage(chatID))
 
 	// 生成摘要
-	_, summarizations, recapTrace, err := m.chathistories.SummarizeChatHistories(chatID, chatType, histories)
+	_, summarizations, recapTrace, err := m.chathistories.SummarizeRecapWindow(chatID, chatType, window)
 	if err != nil {
 		m.logger.Error(fmt.Sprintf("failed to summarize last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),

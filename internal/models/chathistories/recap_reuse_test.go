@@ -148,6 +148,8 @@ type reuseTestFixture struct {
 	openAI    *openaimock.MockClient
 	chatID    int64
 	histories []*ent.ChatHistories
+	// snapshotAt is when histories were read; see RecapWindow.SnapshotAt.
+	snapshotAt int64
 }
 
 // newReuseTestFixture returns a model with its own OpenAI mock and a window
@@ -178,12 +180,22 @@ func newReuseTestFixture(t *testing.T) *reuseTestFixture {
 	})
 
 	return &reuseTestFixture{
-		t:         t,
-		model:     &Model{config: config, logger: model.logger, ent: model.ent, openAI: openAI},
-		openAI:    openAI,
-		chatID:    chatID,
-		histories: histories,
+		t:          t,
+		model:      &Model{config: config, logger: model.logger, ent: model.ent, openAI: openAI},
+		openAI:     openAI,
+		chatID:     chatID,
+		histories:  histories,
+		snapshotAt: now.UnixMilli(),
 	}
+}
+
+// window is the recap window of the fixture's histories.
+func (f *reuseTestFixture) window() RecapWindow {
+	return RecapWindow{Histories: f.histories, SnapshotAt: f.snapshotAt}
+}
+
+func (f *reuseTestFixture) setWindow(window RecapWindow) {
+	f.histories, f.snapshotAt = window.Histories, window.SnapshotAt
 }
 
 func (f *reuseTestFixture) link(messageID int64) string {
@@ -234,7 +246,7 @@ func completion(content string) *goopenai.ChatCompletionResponse {
 func (f *reuseTestFixture) summarize() *ManualRecapResult {
 	f.t.Helper()
 
-	result, err := f.model.SummarizeChatHistoriesReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, f.histories)
+	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, f.window())
 	require.NoError(f.t, err)
 	require.NotNil(f.t, result)
 

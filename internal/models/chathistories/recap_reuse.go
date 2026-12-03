@@ -70,16 +70,14 @@ type reusableRecap struct {
 	end   int
 }
 
-// SummarizeChatHistoriesReusingRecaps summarizes the messages of a manual
-// recap. When earlier recaps of the same chat cover part of the window, only
-// the other messages are summarized and the results are merged. When there is
+// SummarizeRecapWindowReusingRecaps summarizes the messages of a manual recap.
+// When earlier recaps of the same chat cover part of the window, only the
+// other messages are summarized and the results are merged. When there is
 // nothing to reuse, reuse is turned off, or merging fails, every message is
-// summarized as SummarizeChatHistories does. Callers read histories right
-// before calling, with no network call in between.
-func (m *Model) SummarizeChatHistoriesReusingRecaps(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (*ManualRecapResult, error) {
-	// Taken before any model call, so the fallback after a failed merge is
-	// stamped with the time the histories were read too.
-	snapshotAt := recapSnapshotAt()
+// summarized as SummarizeRecapWindow does. Either way the recap is stamped
+// with the time the window was read.
+func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegram.ChatType, window RecapWindow) (*ManualRecapResult, error) {
+	histories, snapshotAt := window.Histories, window.SnapshotAt
 
 	if m.config != nil && m.config.OpenAI.ChatHistoriesRecapReuseEnabled && len(histories) > 0 {
 		result, err := m.summarizeReusingRecaps(snapshotAt, chatID, chatType, histories)
@@ -173,13 +171,13 @@ func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatH
 }
 
 // noMessageEditedSinceRecap keeps recaps none of whose messages was edited or
-// removed since the recap's histories were read, since such a recap may still
-// carry the earlier text. A recap's created_at is the time its histories were
-// read, minus recapSnapshotMargin, and an edit stamped at that very
-// millisecond may not have been seen, so it counts as later. Removed messages
+// removed since the recap's window was read, since such a recap may still
+// carry the earlier text. A recap's created_at is the snapshot of its window
+// (RecapWindow.SnapshotAt), and an edit stamped in that very millisecond may
+// have been written after the read, so it counts as later. Removed messages
 // stay as tombstones, so they are found here although recap windows leave
-// them out. updated_at only moves on edits and removals; media enrichment
-// leaves it alone.
+// them out. After its insert, updated_at only moves on edits and removals;
+// media enrichment leaves it alone.
 func noMessageEditedSinceRecap() predicate.LogChatHistoriesRecap {
 	return func(s *sql.Selector) {
 		builder := sql.Dialect(s.Dialect())
@@ -520,8 +518,8 @@ func (m *Model) mergeRecapParts(chatID int64, parts []string, trace *openai.Reca
 	return merged, usage, err
 }
 
-// saveReusedRecap stores a merged recap stamped with snapshotAt; see
-// recapSnapshotAt.
+// saveReusedRecap stores a merged recap stamped with snapshotAt, the time its
+// window was read; see RecapWindow.SnapshotAt.
 func (m *Model) saveReusedRecap(
 	snapshotAt int64,
 	chatID int64,

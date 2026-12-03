@@ -80,10 +80,10 @@ func countHistories(t *testing.T, chatID int64) int {
 func windowMessageIDs(t *testing.T, chatID int64) []int64 {
 	t.Helper()
 
-	histories, err := model.FindChatHistoriesByTimeBefore(chatID, time.Hour)
+	window, err := model.FindRecapWindow(chatID, time.Hour)
 	require.NoError(t, err)
 
-	return lo.Map(histories, func(history *ent.ChatHistories, _ int) int64 { return history.MessageID })
+	return lo.Map(window.Histories, func(history *ent.ChatHistories, _ int) int64 { return history.MessageID })
 }
 
 func TestUpdateOneTelegramChatHistoryTombstonesAnEditWithNothingToRecord(t *testing.T) {
@@ -415,10 +415,10 @@ func (f *reuseTestFixture) storeHistories() {
 func (f *reuseTestFixture) reloadHistories() {
 	f.t.Helper()
 
-	histories, err := f.model.FindChatHistoriesByTimeBefore(f.chatID, time.Hour)
+	window, err := f.model.FindRecapWindow(f.chatID, time.Hour)
 	require.NoError(f.t, err)
 
-	f.histories = histories
+	f.setWindow(window)
 }
 
 func (f *reuseTestFixture) edit(messageID int, text string) {
@@ -520,11 +520,12 @@ func TestRecapOfMessagesEditedWhileItIsGeneratedIsNotReused(t *testing.T) {
 		return completion("## 話題\n\n- 結論 {{tg-ref:3}}"), nil
 	}
 
-	logID, _, _, err := f.model.SummarizeChatHistories(f.chatID, telegram.ChatTypeSuperGroup, f.histories)
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.window())
 	require.NoError(t, err)
 
 	saved := f.savedRecap(logID)
-	assert.Less(t, saved.CreatedAt, storedHistory(t, f.chatID, 103).UpdatedAt, "a recap is stamped with the time its histories were read")
+	assert.Equal(t, f.snapshotAt, saved.CreatedAt, "a recap is stamped with the time its window was read")
+	assert.LessOrEqual(t, saved.CreatedAt, storedHistory(t, f.chatID, 103).UpdatedAt)
 
 	f.reloadHistories()
 	assert.Empty(t, candidateIDs(t, f))
@@ -554,7 +555,8 @@ func TestRecapAfterAFailedMergeIsStampedWithTheReadTime(t *testing.T) {
 	require.Equal(t, recapMergeAttempts, f.openAI.MergeChatHistoriesRecapsCallCount())
 
 	saved := f.savedRecap(result.LogID)
-	assert.Less(t, saved.CreatedAt, storedHistory(t, f.chatID, 112).UpdatedAt)
+	assert.Equal(t, f.snapshotAt, saved.CreatedAt)
+	assert.LessOrEqual(t, saved.CreatedAt, storedHistory(t, f.chatID, 112).UpdatedAt)
 
 	// The earlier recap does not cover message 112, so it stays reusable.
 	f.reloadHistories()

@@ -481,10 +481,12 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	// Convert hour (int64) to time.Duration
 	hourDuration := time.Duration(data.Hour) * time.Hour
-	histories, err := h.chatHistories.FindChatHistoriesByTimeBefore(data.ChatID, hourDuration)
+	window, err := h.chatHistories.FindRecapWindow(data.ChatID, hourDuration)
 	if err != nil {
 		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}
+
+	histories := window.Histories
 	if len(histories) <= 5 {
 		errMessage := c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.notEnoughMessages", duration)
 		if data.RecapMode == tgchat.AutoRecapSendModeOnlyPrivateSubscriptions {
@@ -496,7 +498,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	chatType := telegram.ChatType(histories[len(histories)-1].ChatType)
 
-	recapResult, err := h.chatHistories.SummarizeChatHistoriesReusingRecaps(data.ChatID, chatType, histories)
+	recapResult, err := h.chatHistories.SummarizeRecapWindowReusingRecaps(data.ChatID, chatType, window)
 	if err != nil {
 		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}

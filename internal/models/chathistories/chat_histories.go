@@ -64,8 +64,8 @@ type Model struct {
 	redis    *datastore.Redis
 	// media is nil unless media understanding is enabled.
 	media *mediaEnricher
-	// historyWriteMu orders edits against tombstones when there is no media
-	// enricher; with one, its writeMu does that instead.
+	// historyWriteMu is the lock of lockHistoryWrites when there is no media
+	// enricher; with one, its writeMu is used instead.
 	historyWriteMu sync.Mutex
 }
 
@@ -279,7 +279,14 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 		return err
 	}
 
+	// Save stamps updated_at, so stamping and committing under the write lock
+	// keeps a recap window from missing a row stamped before its snapshot; see
+	// FindRecapWindow.
+	unlock := m.lockHistoryWrites()
 	telegramChatHistory, err := telegramChatHistoryCreate.Save(context.TODO())
+
+	unlock()
+
 	if err != nil {
 		return err
 	}
@@ -435,33 +442,46 @@ func (m *Model) MigrateChatHistoriesOfChatFromChatIDToChatID(fromChatID, toChatI
 	return nil
 }
 
-func (m *Model) FindLastOneHourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, time.Hour)
+// RecapWindow is the messages a recap is written from, with the time they
+// were read.
+type RecapWindow struct {
+	// Histories are the recordable messages of the window, in message order.
+	Histories []*ent.ChatHistories
+	// SnapshotAt is the time in Unix milliseconds the window was read at. It
+	// becomes the created_at of a recap of the window: every edit or removal
+	// of a message that the read did not see is stamped at or after it, so
+	// the recap is not reused once one lands; see noMessageEditedSinceRecap.
+	// A zero SnapshotAt never allows reuse.
+	SnapshotAt int64
 }
 
-func (m *Model) FindLast6HourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, 6*time.Hour)
+// FindRecapWindow reads the recordable messages of a chat sent within before,
+// with the time of the read. Tombstones, the empty rows left by removed
+// messages and by edits with nothing to record, are left out.
+//
+// Every insert, edit and removal of a stored message stamps updated_at and
+// commits under lockHistoryWrites. The read holds that lock too and takes its
+// snapshot before the query starts, so a write the read cannot see is stamped
+// at or after the snapshot, however long the query or the write takes.
+func (m *Model) FindRecapWindow(chatID int64, before time.Duration) (RecapWindow, error) {
+	unlock := m.lockHistoryWrites()
+	defer unlock()
+
+	return m.findRecapWindowLocked(chatID, before)
 }
 
-func (m *Model) FindLast8HourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, 8*time.Hour)
-}
-
-func (m *Model) FindLast12HourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, 12*time.Hour)
-}
-
-// FindChatHistoriesByTimeBefore returns the recordable messages of a chat sent
-// within before. Tombstones, the empty rows left by removed messages and by
-// edits with nothing to record, are left out.
-func (m *Model) FindChatHistoriesByTimeBefore(chatID int64, before time.Duration) ([]*ent.ChatHistories, error) {
+// findRecapWindowLocked is FindRecapWindow for callers that hold
+// lockHistoryWrites.
+func (m *Model) findRecapWindowLocked(chatID int64, before time.Duration) (RecapWindow, error) {
 	m.logger.Info("querying chat histories", zap.Int64("chat_id", chatID))
 
-	telegramChatHistories, err := m.ent.ChatHistories.
+	now := time.Now()
+
+	histories, err := m.ent.ChatHistories.
 		Query().
 		Where(
 			chathistories.ChatID(chatID),
-			chathistories.ChattedAtGT(time.Now().Add(-before).UnixMilli()),
+			chathistories.ChattedAtGT(now.Add(-before).UnixMilli()),
 			chathistories.TextNEQ(""),
 		).
 		Order(
@@ -469,10 +489,10 @@ func (m *Model) FindChatHistoriesByTimeBefore(chatID int64, before time.Duration
 		).
 		All(context.TODO())
 	if err != nil {
-		return make([]*ent.ChatHistories, 0), err
+		return RecapWindow{Histories: make([]*ent.ChatHistories, 0)}, err
 	}
 
-	return telegramChatHistories, nil
+	return RecapWindow{Histories: histories, SnapshotAt: now.UnixMilli()}, nil
 }
 
 func formatFullNameAndUsername(fullName, username string) string {
@@ -531,28 +551,18 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 	return strings.Join(lines, "\n"), nextVirtualID
 }
 
-// recapSnapshotMargin covers the gap between the updated_at an edit or a
-// removal stamps and the commit of its transaction: histories read in that
-// gap still carry the earlier text.
-const recapSnapshotMargin = time.Second
-
-// recapSnapshotAt returns the created_at of a recap of histories read just
-// now. A recap is reused only while none of its messages has updated_at at or
-// after its created_at, so stamping the time the histories were read, instead
-// of the time the recap was saved, keeps edits made while the recap was
-// generated from leaving pre-edit text reusable.
-func recapSnapshotAt() int64 {
-	return time.Now().Add(-recapSnapshotMargin).UnixMilli()
+// SummarizeRecapWindow summarizes the messages of window and saves the recap,
+// stamped with the time the window was read; see RecapWindow.SnapshotAt.
+func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, window RecapWindow) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories)
 }
 
-// SummarizeChatHistories summarizes histories and saves the recap. Callers
-// read histories right before calling, with no network call in between.
-func (m *Model) SummarizeChatHistories(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
-	return m.summarizeChatHistoriesAt(recapSnapshotAt(), chatID, chatType, histories)
-}
-
-// summarizeChatHistoriesAt is SummarizeChatHistories for histories whose
-// snapshot time was taken by the caller; see recapSnapshotAt.
+// summarizeChatHistoriesAt summarizes histories and saves the recap with
+// created_at snapshotAt, the time histories were read. A recap is reused only
+// while none of its messages has updated_at at or after its created_at, so
+// stamping the read time, instead of the time the recap was saved, keeps
+// edits made while the recap was generated from leaving pre-edit text
+// reusable.
 func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
 	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories)
