@@ -22,6 +22,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/models/tgchats"
 	"github.com/nekomeowww/insights-bot/internal/services/recapdelivery"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/logger"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 	"github.com/nekomeowww/insights-bot/pkg/types/tgchat"
@@ -39,6 +40,7 @@ type NewAutoRecapParams struct {
 	TgChats       *tgchats.Model
 	Digger        *datastore.AutoRecapTimeCapsuleDigger
 	Config        *configsPkg.Config
+	I18n          *i18n.I18n
 }
 
 type AutoRecapService struct {
@@ -46,6 +48,7 @@ type AutoRecapService struct {
 	botService    *tgbot.BotService
 	chathistories *chathistories.Model
 	tgchats       *tgchats.Model
+	i18n          *i18n.I18n
 
 	digger  *datastore.AutoRecapTimeCapsuleDigger
 	started bool
@@ -59,13 +62,14 @@ type targetChat struct {
 
 // recapReplyMarkup returns the keyboard attached to one recap delivery.
 // Copies sent to the group itself carry no keyboard; copies sent to a private
-// subscriber carry only the button that cancels that subscription.
-func (m *AutoRecapService) recapReplyMarkup(target targetChat, chatID int64, chatTitle string) (*tgbotapi.InlineKeyboardMarkup, error) {
+// subscriber carry only the button, labeled in locale, that cancels that
+// subscription.
+func (m *AutoRecapService) recapReplyMarkup(target targetChat, chatID int64, chatTitle string, locale chathistories.RecapLocale) (*tgbotapi.InlineKeyboardMarkup, error) {
 	if !target.isPrivateSubscriber {
 		return nil, nil
 	}
 
-	markup, err := m.chathistories.NewUnsubscribeRecapInlineKeyboardMarkup(m.botService.Bot(), chatID, chatTitle, target.chatID)
+	markup, err := m.chathistories.NewUnsubscribeRecapInlineKeyboardMarkup(m.botService.Bot(), chatID, chatTitle, target.chatID, locale)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +86,7 @@ func NewAutoRecapService() func(NewAutoRecapParams) (*AutoRecapService, error) {
 			tgchats:       params.TgChats,
 			digger:        params.Digger,
 			Config:        params.Config,
+			i18n:          params.I18n,
 		}
 
 		service.digger.SetHandler(service.sendChatHistoriesRecapTimeCapsuleHandler)
@@ -255,6 +260,11 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 
 	chatTitle := histories[len(histories)-1].ChatTitle
 
+	// The group and its private subscribers all read the recap in the
+	// group's UI language; the model-written summaries keep the configured
+	// summarization language.
+	locale := chathistories.NewRecapLocale(m.i18n, m.tgchats.ResolveUILanguage(chatID))
+
 	// 生成摘要
 	_, summarizations, recapTrace, err := m.chathistories.SummarizeChatHistories(chatID, chatType, histories)
 	if err != nil {
@@ -287,7 +297,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 			zap.Int64("chat_id", chatID),
 		)
 
-		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, fmt.Sprintf("過去 %d 小時的群組聊天回顧", hours))
+		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, locale.FallbackCondensedText(int64(hours)))
 	}
 
 	limiter := ratelimit.New(5)
@@ -296,6 +306,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	// 回顧內容只隨訂閱提示分成兩種變體，先各組裝一次再發送給所有目標
 	buildRecapParts := func(subscriptionChatTitle string) []string {
 		recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+			Locale:                locale,
 			Title:                 chatTitle,
 			Hours:                 hours,
 			Automatic:             true,
@@ -337,7 +348,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 			zap.Int64("summarized_for_chat_id", chatID),
 			zap.Int64("sending_target_chat_id", targetChat.chatID))
 
-		targetKeyboard, err := m.recapReplyMarkup(targetChat, chatID, chatTitle)
+		targetKeyboard, err := m.recapReplyMarkup(targetChat, chatID, chatTitle, locale)
 		if err != nil {
 			m.logger.Error("failed to assign callback query data",
 				zap.Int64("chat_id", chatID),

@@ -717,13 +717,18 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 	if groupName == "" {
 		groupName = "當前聊天"
 	}
+	// Recaps about a group use the group's UI language, also when the
+	// recap is delivered in a private chat.
+	locale := chathistories.NewRecapLocale(c.I18n, c.LanguageForChat(data.ChatID))
+
 	condensedSummary, condensedTrace, genErr := h.chatHistories.GenRecapCondensed(data.ChatID, histories, recapResult)
 	condensedSummary = strings.TrimSpace(condensedSummary)
 	if genErr != nil || condensedSummary == "" {
-		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, fmt.Sprintf("過去 %d 小時的群組聊天回顧", data.Hour))
+		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, locale.FallbackCondensedText(data.Hour))
 	}
 
 	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+		Locale:             locale,
 		Title:              groupName,
 		Hours:              int(data.Hour),
 		InitiatorName:      actorName,

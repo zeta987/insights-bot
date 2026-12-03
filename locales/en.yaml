@@ -87,6 +87,49 @@ modules:
 
         Enjoy your experience!
 
+    recap:
+      unsubscribeButton: Unsubscribe
+      hourCount:
+        singular: "{{ .Count }} hour"
+        plural: "{{ .Count }} hours"
+      minuteCount:
+        singular: "{{ .Count }} minute"
+        plural: "{{ .Count }} minutes"
+      fallbackCondensed: Group chat recap of the past {{ .Duration }}
+      sendModes:
+        publicly: Public
+        privateSubscriptions: Private
+        unknownMode: Other
+      richRecap:
+        headingUntitled: Chat recap
+        heading: "Chat recap: {{ .Title }}"
+        automatic: Created automatically
+        automaticWithHours: "Automatic **{{ .Hours }}-hour** recap"
+        requestedBy: "Requested by {{ .Initiator }}"
+        requestedByWithHours: "{{ .Initiator }} requested a **{{ .Hours }}-hour** recap"
+        unknownUser: Unknown user
+        subscriptionNotice: "This is the scheduled chat recap of **{{ .ChatTitle }}** that you subscribed to."
+        generalGroupNotice: Message links are not available for basic groups yet; upgrade the group to a supergroup to enable them.
+        folds:
+          condensed: Condensed summary
+          detailed: Detailed summary
+          modelInfo: Model info
+        modelInfo:
+          condensedLine: "Condensed summary: {{ .Model }}"
+          detailedLine: "Detailed summary: {{ .Model }}"
+          checkLine: "Check model: {{ .Model }}"
+          unavailable: Unavailable
+          notConfigured: Not configured
+          separator: ", "
+        reuse:
+          line: "Reused recaps: {{ .Count }} (newest ends {{ .Age }}); {{ .Summarized }}"
+          summarized: "new messages summarized: {{ .Count }}"
+          nothingToSummarize: no new messages to summarize
+          justNow: just now
+          minutesAgo: "{{ .Minutes }} min ago"
+          hoursAgo: "{{ .Hours }} h ago"
+          hoursMinutesAgo: "{{ .Hours }} h {{ .Minutes }} min ago"
+
 prompts:
   smr:
     - role: system

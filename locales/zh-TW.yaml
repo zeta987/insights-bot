@@ -87,6 +87,49 @@ modules:
 
         祝你使用愉快！
 
+    recap:
+      unsubscribeButton: 取消訂閱
+      hourCount:
+        singular: "{{ .Count }} 小時"
+        plural: "{{ .Count }} 小時"
+      minuteCount:
+        singular: "{{ .Count }} 分鐘"
+        plural: "{{ .Count }} 分鐘"
+      fallbackCondensed: 過去 {{ .Duration }}的群組聊天回顧
+      sendModes:
+        publicly: 公開
+        privateSubscriptions: 私訊
+        unknownMode: 其他
+      richRecap:
+        headingUntitled: 聊天回顧
+        heading: "【{{ .Title }}】聊天回顧"
+        automatic: 自動產生
+        automaticWithHours: "自動產生 **{{ .Hours }} 小時**總結"
+        requestedBy: "由使用者 {{ .Initiator }} 發起"
+        requestedByWithHours: "使用者 {{ .Initiator }} 發起 **{{ .Hours }} 小時**總結"
+        unknownUser: 未知使用者
+        subscriptionNotice: "這是你訂閱的 **{{ .ChatTitle }}** 群組定時聊天回顧。"
+        generalGroupNotice: 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。
+        folds:
+          condensed: 濃縮總結
+          detailed: 詳細總結
+          modelInfo: 模型資訊
+        modelInfo:
+          condensedLine: "濃縮總結：{{ .Model }}"
+          detailedLine: "詳細總結：{{ .Model }}"
+          checkLine: "校對模型：{{ .Model }}"
+          unavailable: 資訊不可用
+          notConfigured: 未設定
+          separator: "、"
+        reuse:
+          line: "沿用回顧：{{ .Count }} 份（最近一份涵蓋到{{ .Age }}），{{ .Summarized }}"
+          summarized: "另摘要 {{ .Count }} 則訊息"
+          nothingToSummarize: 沒有其他訊息需要摘要
+          justNow: 剛剛
+          minutesAgo: " {{ .Minutes }} 分鐘前"
+          hoursAgo: " {{ .Hours }} 小時前"
+          hoursMinutesAgo: " {{ .Hours }} 小時 {{ .Minutes }} 分前"
+
 prompts:
   smr:
     - role: system

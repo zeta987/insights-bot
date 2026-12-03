@@ -10,6 +10,7 @@ import (
 
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 )
 
 func TestSplitPlainTextKeepsCitationLabelAndURLTogether(t *testing.T) {
@@ -64,40 +65,65 @@ func TestRichMarkdownToPlainTextKeepsTelegramUserLabelWithoutTarget(t *testing.T
 }
 
 func TestRichMarkdownToPlainTextReadsEveryRecapFold(t *testing.T) {
-	summary := BuildRichRecapSummary(RichRecapSummaryConfig{
-		Title:              "測試群",
-		Hours:              2,
-		InitiatorName:      "TestUser",
-		InitiatorUserID:    42,
-		CondensedSummary:   "### 今日重點\n\n- **部署**完成",
-		GeneralGroupNotice: true,
-		CondensedTrace: &openai.CondensedExecutionTrace{
-			Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "gpt-6.1-sol"},
+	expected := map[string][]string{
+		i18n.LanguageEnglish: {
+			"Chat recap: 測試群",
+			"TestUser requested a 2-hour recap",
+			"Condensed summary",
+			"今日重點",
+			"- 部署完成",
+			"💡 Message links are not available for basic groups yet; upgrade the group to a supergroup to enable them.",
+			"Detailed summary",
+			"討論",
+			"- 參考 1 (https://t.me/c/123/45)",
+			"Model info",
+			"- Condensed summary: gpt-6.1-sol\n" +
+				"- Detailed summary: detailModel\n" +
+				"- Check model: Not configured\n" +
+				"- Reused recaps: 1 (newest ends 5 min ago); no new messages to summarize",
 		},
-		RecapTrace: &openai.RecapExecutionTrace{
-			Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "detailModel"},
+		i18n.LanguageTraditionalChinese: {
+			"【測試群】聊天回顧",
+			"使用者 TestUser 發起 2 小時總結",
+			"濃縮總結",
+			"今日重點",
+			"- 部署完成",
+			"💡 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。",
+			"詳細總結",
+			"討論",
+			"- 參考 1 (https://t.me/c/123/45)",
+			"模型資訊",
+			"- 濃縮總結：gpt-6.1-sol\n" +
+				"- 詳細總結：detailModel\n" +
+				"- 校對模型：未設定\n" +
+				"- 沿用回顧：1 份（最近一份涵蓋到 5 分鐘前），沒有其他訊息需要摘要",
 		},
-		RecapReuse: &RecapReuse{ReusedRecaps: 1, LastReusedMessageAge: 5 * time.Minute},
-	})
-	messages := ComposeRichRecapMessages(summary, []string{"## 討論\n\n- 參考 [1](https://t.me/c/123/45)"})
-	require.Len(t, messages, 1)
+	}
 
-	require.Equal(t, strings.Join([]string{
-		"【測試群】聊天回顧",
-		"用戶 TestUser 發起 2 小時總結",
-		"濃縮總結",
-		"今日重點",
-		"- 部署完成",
-		"💡 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。",
-		"詳細總結",
-		"討論",
-		"- 參考 1 (https://t.me/c/123/45)",
-		"模型資訊",
-		"- 濃縮總結：gpt-6.1-sol\n" +
-			"- 詳細總結：detailModel\n" +
-			"- 校對模型：未設定\n" +
-			"- 沿用回顧：1 份（最近一份涵蓋到 5 分鐘前），沒有其他訊息需要摘要",
-	}, "\n\n"), RichMarkdownToPlainText(messages[0]))
+	for _, language := range testedRecapLanguages {
+		t.Run(language, func(t *testing.T) {
+			summary := BuildRichRecapSummary(RichRecapSummaryConfig{
+				Locale:             testRecapLocale(t, language),
+				Title:              "測試群",
+				Hours:              2,
+				InitiatorName:      "TestUser",
+				InitiatorUserID:    42,
+				CondensedSummary:   "### 今日重點\n\n- **部署**完成",
+				GeneralGroupNotice: true,
+				CondensedTrace: &openai.CondensedExecutionTrace{
+					Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "gpt-6.1-sol"},
+				},
+				RecapTrace: &openai.RecapExecutionTrace{
+					Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "detailModel"},
+				},
+				RecapReuse: &RecapReuse{ReusedRecaps: 1, LastReusedMessageAge: 5 * time.Minute},
+			})
+			messages := ComposeRichRecapMessages(summary, []string{"## 討論\n\n- 參考 [1](https://t.me/c/123/45)"})
+			require.Len(t, messages, 1)
+
+			require.Equal(t, strings.Join(expected[language], "\n\n"), RichMarkdownToPlainText(messages[0]))
+		})
+	}
 }
 
 func TestUnescapeRichMarkdownTextReversesEscapeForEveryEscapableCharacter(t *testing.T) {

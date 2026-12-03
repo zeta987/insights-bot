@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 )
 
 func pickModelName(candidates ...string) string {
@@ -83,9 +84,12 @@ func appendDisplayedModelNames(models []string, resolved string, configured stri
 	return models
 }
 
-func generationModelName(trace *openai.GenerationModelExecutionTrace) string {
+// generationModelNames returns the display names of the models that produced
+// a generation, in order. It returns nil when the information is unavailable:
+// no trace, or a failed primary model without a successful backup.
+func generationModelNames(trace *openai.GenerationModelExecutionTrace) []string {
 	if trace == nil {
-		return "資訊不可用"
+		return nil
 	}
 
 	usedModels := make([]string, 0, 2)
@@ -99,48 +103,60 @@ func generationModelName(trace *openai.GenerationModelExecutionTrace) string {
 		}
 	}
 	if len(usedModels) > 0 {
-		return strings.Join(usedModels, "、")
+		return usedModels
 	}
 
 	if trace.PrimaryFailed {
-		return "資訊不可用"
+		return nil
 	}
 
-	return pickModelName(trace.PrimaryUsedModel, trace.PrimaryModel)
+	return []string{pickModelName(trace.PrimaryUsedModel, trace.PrimaryModel)}
 }
 
-// BuildRichRecapModelInfo renders model provenance as a Rich Markdown list for
-// the model information fold, whose summary line carries the title. The
-// conditional Check repair remains visible without implying that it ran for
-// every recap.
-func BuildRichRecapModelInfo(condensedTrace *openai.CondensedExecutionTrace, recapTrace *openai.RecapExecutionTrace) string {
-	condensedModel := "資訊不可用"
+// formatModelNames joins model names with the locale's list separator, or
+// returns the localized "unavailable" text when there are none.
+func formatModelNames(locale RecapLocale, names []string) string {
+	if len(names) == 0 {
+		return locale.T("modules.telegram.recap.richRecap.modelInfo.unavailable")
+	}
+
+	return strings.Join(names, locale.T("modules.telegram.recap.richRecap.modelInfo.separator"))
+}
+
+// BuildRichRecapModelInfo renders model provenance in locale as a Rich
+// Markdown list for the model information fold, whose summary line carries
+// the title. The conditional Check repair remains visible without implying
+// that it ran for every recap.
+func BuildRichRecapModelInfo(locale RecapLocale, condensedTrace *openai.CondensedExecutionTrace, recapTrace *openai.RecapExecutionTrace) string {
+	unavailable := locale.T("modules.telegram.recap.richRecap.modelInfo.unavailable")
+
+	condensedModel := unavailable
 	if condensedTrace != nil {
 		generation := condensedTrace.Generation
 		if condensedTrace.Check.Succeeded && generation.BackupUsed && strings.TrimSpace(generation.BackupUsedModel) != "" {
 			generation.BackupSucceeded = true
 		}
-		condensedModel = generationModelName(&generation)
+		condensedModel = formatModelNames(locale, generationModelNames(&generation))
 	}
 
-	detailModel := "資訊不可用"
+	detailModel := unavailable
 	if recapTrace != nil {
-		detailModel = generationModelName(&recapTrace.Generation)
+		detailModel = formatModelNames(locale, generationModelNames(&recapTrace.Generation))
 	}
 
-	checkModel := "資訊不可用"
+	checkModel := unavailable
 	if condensedTrace != nil {
 		checkModel = strings.TrimSpace(condensedTrace.Check.Generation.PrimaryModel)
 		if checkModel == "" {
-			checkModel = "未設定"
+			checkModel = locale.T("modules.telegram.recap.richRecap.modelInfo.notConfigured")
 		} else if condensedTrace.Check.Attempted {
-			checkModel = generationModelName(&condensedTrace.Check.Generation)
+			checkModel = formatModelNames(locale, generationModelNames(&condensedTrace.Check.Generation))
 		}
 	}
 
 	return strings.Join([]string{
-		"- 濃縮總結：" + EscapeRichMarkdownText(condensedModel),
-		"- 詳細總結：" + EscapeRichMarkdownText(detailModel),
-		"- 校對模型：" + EscapeRichMarkdownText(checkModel),
+		"- " + locale.T("modules.telegram.recap.richRecap.modelInfo.condensedLine", i18n.M{"Model": EscapeRichMarkdownText(condensedModel)}),
+		"- " + locale.T("modules.telegram.recap.richRecap.modelInfo.detailedLine", i18n.M{"Model": EscapeRichMarkdownText(detailModel)}),
+		"- " + locale.T("modules.telegram.recap.richRecap.modelInfo.checkLine", i18n.M{"Model": EscapeRichMarkdownText(checkModel)}),
 	}, "\n")
 }

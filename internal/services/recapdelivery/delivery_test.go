@@ -2,16 +2,20 @@ package recapdelivery
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
+	"github.com/nekomeowww/insights-bot/pkg/logger"
 )
 
 type fakeSender struct {
@@ -326,74 +330,116 @@ func TestSendRichRecapPartsSplitsPlainTextFallbackAndRepliesToFirstMessage(t *te
 	assert.Equal(t, messages[0].MessageID, sender.plain[1].ReplyToMessageID)
 }
 
-func TestRichRecapSummaryFallsBackToCompleteSegmentedPlainText(t *testing.T) {
-	sender := &fakeSender{
-		richErrors: []error{&tgbotapi.Error{
-			Code:    400,
-			Message: "Bad Request: invalid rich message markdown",
-		}},
-	}
-	keyboard := tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("vote", "vote")),
-	)
-	summary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
-		Title:            "TG BOT 測試",
-		Hours:            1,
-		InitiatorName:    "TestUser(測試...)",
-		InitiatorUserID:  42,
-		CondensedSummary: "### 測試摘要\n\n- **觸發方式**：/recap",
-		CondensedTrace: &openai.CondensedExecutionTrace{
-			Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "condensedModel"},
-			Check: openai.ConditionalModelExecutionTrace{
-				Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "checkModel"},
-			},
-		},
-		RecapTrace: &openai.RecapExecutionTrace{
-			Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "detailModel"},
-		},
-	})
-	detail := "## 討論內容\n\n" +
-		strings.Repeat("這是需要分段的詳細內容。", 500) +
-		"\n\n參考 [1](https://t.me/c/123/45)。"
-	parts := chathistories.ComposeRichRecapMessages(summary, []string{detail})
+// newTestLocale returns a recap locale backed by the repository locales.
+func newTestLocale(t *testing.T, language string) chathistories.RecapLocale {
+	t.Helper()
 
-	messages, err := SendRichRecapParts(sender, Config{
-		ChatID:           123,
-		Parts:            parts,
-		ReplyToMessageID: 9,
-		ReplyMarkup:      &keyboard,
-	})
-
+	l, err := logger.NewLogger(zap.WarnLevel, "recapdelivery-test", "", nil)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(sender.plain), 2)
-	require.Len(t, messages, len(sender.plain))
-	require.Len(t, sender.richConfigs, 1)
 
-	plainTexts := make([]string, 0, len(sender.plain))
-	for index, config := range sender.plain {
-		plainTexts = append(plainTexts, config.Text)
-		require.LessOrEqual(t, tgbot.MessageLengthInUTF16Units(config.Text), tgbot.MessageLengthLimit)
-		if index == 0 {
-			require.Equal(t, keyboard, config.ReplyMarkup)
-			require.Equal(t, 9, config.ReplyToMessageID)
-			continue
-		}
-		require.Nil(t, config.ReplyMarkup)
-		require.Equal(t, messages[0].MessageID, config.ReplyToMessageID)
+	localizer, err := i18n.NewI18n(i18n.WithLocalesDir(filepath.Join("..", "..", "..", "locales")), i18n.WithLogger(l))
+	require.NoError(t, err)
+
+	return chathistories.NewRecapLocale(localizer, language)
+}
+
+func TestRichRecapSummaryFallsBackToCompleteSegmentedPlainText(t *testing.T) {
+	expected := map[string][]string{
+		i18n.LanguageEnglish: {
+			"Chat recap: TG BOT 測試",
+			"TestUser(測試...) requested a 1-hour recap",
+			"Condensed summary\n\n測試摘要\n\n- 觸發方式：/recap",
+			"Detailed summary\n\n討論內容",
+			"Model info\n\n- Condensed summary: condensedModel\n- Detailed summary: detailModel\n- Check model: checkModel",
+			"Check model: checkModel",
+		},
+		i18n.LanguageTraditionalChinese: {
+			"【TG BOT 測試】聊天回顧",
+			"使用者 TestUser(測試...) 發起 1 小時總結",
+			"濃縮總結\n\n測試摘要\n\n- 觸發方式：/recap",
+			"詳細總結\n\n討論內容",
+			"模型資訊\n\n- 濃縮總結：condensedModel\n- 詳細總結：detailModel\n- 校對模型：checkModel",
+			"校對模型：checkModel",
+		},
 	}
 
-	plain := strings.Join(plainTexts, "\n")
-	require.Contains(t, plain, "【TG BOT 測試】聊天回顧")
-	require.Contains(t, plain, "用戶 TestUser(測試...) 發起 1 小時總結")
-	require.NotContains(t, plain, "tg://user")
-	require.Contains(t, plain, "濃縮總結\n\n測試摘要\n\n- 觸發方式：/recap")
-	require.Contains(t, plain, "詳細總結\n\n討論內容")
-	require.Contains(t, plain, "模型資訊\n\n- 濃縮總結：condensedModel\n- 詳細總結：detailModel\n- 校對模型：checkModel")
-	require.True(t, strings.HasSuffix(plain, "校對模型：checkModel"), plain)
-	require.NotContains(t, plain, "> ")
-	require.NotContains(t, plain, "<details")
-	require.NotContains(t, plain, "</details>")
-	require.NotContains(t, plain, "summary>")
-	require.NotContains(t, plain, "\n\n\n")
-	require.Contains(t, plain, "1 (https://t.me/c/123/45)")
+	for _, language := range []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese} {
+		t.Run(language, func(t *testing.T) {
+			sender := &fakeSender{
+				richErrors: []error{&tgbotapi.Error{
+					Code:    400,
+					Message: "Bad Request: invalid rich message markdown",
+				}},
+			}
+			keyboard := tgbotapi.NewInlineKeyboardMarkup(
+				tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("vote", "vote")),
+			)
+			summary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+				Locale:           newTestLocale(t, language),
+				Title:            "TG BOT 測試",
+				Hours:            1,
+				InitiatorName:    "TestUser(測試...)",
+				InitiatorUserID:  42,
+				CondensedSummary: "### 測試摘要\n\n- **觸發方式**：/recap",
+				CondensedTrace: &openai.CondensedExecutionTrace{
+					Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "condensedModel"},
+					Check: openai.ConditionalModelExecutionTrace{
+						Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "checkModel"},
+					},
+				},
+				RecapTrace: &openai.RecapExecutionTrace{
+					Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "detailModel"},
+				},
+			})
+			detail := "## 討論內容\n\n" +
+				strings.Repeat("這是需要分段的詳細內容。", 500) +
+				"\n\n參考 [1](https://t.me/c/123/45)。"
+			parts := chathistories.ComposeRichRecapMessages(summary, []string{detail})
+
+			messages, err := SendRichRecapParts(sender, Config{
+				ChatID:           123,
+				Parts:            parts,
+				ReplyToMessageID: 9,
+				ReplyMarkup:      &keyboard,
+			})
+
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, len(sender.plain), 2)
+			require.Len(t, messages, len(sender.plain))
+			require.Len(t, sender.richConfigs, 1)
+
+			plainTexts := make([]string, 0, len(sender.plain))
+			for index, config := range sender.plain {
+				plainTexts = append(plainTexts, config.Text)
+
+				require.LessOrEqual(t, tgbot.MessageLengthInUTF16Units(config.Text), tgbot.MessageLengthLimit)
+
+				if index == 0 {
+					require.Equal(t, keyboard, config.ReplyMarkup)
+					require.Equal(t, 9, config.ReplyToMessageID)
+
+					continue
+				}
+
+				require.Nil(t, config.ReplyMarkup)
+				require.Equal(t, messages[0].MessageID, config.ReplyToMessageID)
+			}
+
+			plain := strings.Join(plainTexts, "\n")
+			want := expected[language]
+			require.Contains(t, plain, want[0])
+			require.Contains(t, plain, want[1])
+			require.NotContains(t, plain, "tg://user")
+			require.Contains(t, plain, want[2])
+			require.Contains(t, plain, want[3])
+			require.Contains(t, plain, want[4])
+			require.True(t, strings.HasSuffix(plain, want[5]), plain)
+			require.NotContains(t, plain, "> ")
+			require.NotContains(t, plain, "<details")
+			require.NotContains(t, plain, "</details>")
+			require.NotContains(t, plain, "summary>")
+			require.NotContains(t, plain, "\n\n\n")
+			require.Contains(t, plain, "1 (https://t.me/c/123/45)")
+		})
+	}
 }

@@ -114,6 +114,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 		initiatorName = c.Update.Message.From.UserName
 	}
 	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+		Locale:           chathistories.NewRecapLocale(c.I18n, c.Language()),
 		Title:            "轉發訊息",
 		InitiatorName:    initiatorName,
 		InitiatorUserID:  c.Update.Message.From.ID,
