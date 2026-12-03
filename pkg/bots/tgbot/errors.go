@@ -92,6 +92,7 @@ type ExceptionError struct {
 	callFrameSkip    int
 	callFrame        *runtime.Frame
 	replyMarkup      *tgbotapi.InlineKeyboardMarkup
+	parseMode        string
 
 	deleteLaterForUserID int64
 	deleteLaterChatID    int64
@@ -155,6 +156,12 @@ func (e ExceptionError) WithEdit(message *tgbotapi.Message) ExceptionError {
 
 func (e ExceptionError) WithReplyMarkup(replyMarkup tgbotapi.InlineKeyboardMarkup) ExceptionError {
 	e.replyMarkup = &replyMarkup
+	return e
+}
+
+// WithParseModeHTML renders the message of e as HTML.
+func (e ExceptionError) WithParseModeHTML() ExceptionError {
+	e.parseMode = tgbotapi.ModeHTML
 	return e
 }
 
