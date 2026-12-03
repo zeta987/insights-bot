@@ -57,6 +57,7 @@ type OpenAIClient struct {
 	enableVerbosePayloadLogs            bool
 	defaultSummarizationLanguage        string
 	recapTimezoneOffsetSeconds          int
+	recapFactCheckEnabled               bool
 	mediaModelName                      string
 	mediaModelNameBackup                string
 	// mediaLimiter keeps a burst of media messages from taking the shared
@@ -144,6 +145,7 @@ func NewClient(enableMetricRecordForTokens bool) func(NewClientParams) (Client, 
 			enableVerbosePayloadLogs:            params.Config.OpenAI.EnableVerbosePayloadLogs,
 			defaultSummarizationLanguage:        lo.Ternary(params.Config.OpenAI.ChatHistoriesSummarizationLanguage == "", "Simplified Chinese", params.Config.OpenAI.ChatHistoriesSummarizationLanguage),
 			recapTimezoneOffsetSeconds:          int(params.Config.TimezoneShiftSeconds),
+			recapFactCheckEnabled:               params.Config.OpenAI.RecapFactCheckEnabled,
 			mediaModelName:                      lo.Ternary(params.Config.MediaUnderstanding.ModelName == "", primaryModel, params.Config.MediaUnderstanding.ModelName),
 			mediaModelNameBackup:                normalizeModelList(params.Config.MediaUnderstanding.ModelNameBackup),
 			mediaLimiter:                        ratelimit.New(2),
@@ -585,16 +587,12 @@ func (c *OpenAIClient) repairCondensedOutputByCheckModel(ctx context.Context, ra
 		return "", "", false, err
 	}
 
-	messages := []openai.ChatCompletionMessage{
-		{
-			Role:    openai.ChatMessageRoleSystem,
-			Content: CheckCondensedOutputSystemPrompt,
-		},
-		{
-			Role:    openai.ChatMessageRoleUser,
-			Content: sb.String(),
-		},
-	}
+	messages := chatDerivedMessages(
+		CheckCondensedOutputSystemPrompt,
+		sb.String(),
+		checkCondensedOutputFinalInstruction,
+		false,
+	)
 
 	var checked string
 	var checkUsedModel string
@@ -887,6 +885,23 @@ func (c *OpenAIClient) recapSystemPrompt(prompt string) string {
 	return fmt.Sprintf("%s\n\nCurrent year: %d.\n\n%s", prompt, year, recapFactCheckSystemInstructions)
 }
 
+// chatDerivedMessages builds a request whose user content comes from chat
+// text. The content goes in its own user message and the bot-written
+// finalInstruction comes last, because the gateway looks only at the last
+// user message to decide whether to attach web tools. With webTools, the final
+// message also carries the fact-check trigger.
+func chatDerivedMessages(systemPrompt, content, finalInstruction string, webTools bool) []openai.ChatCompletionMessage {
+	if webTools {
+		finalInstruction += recapFactCheckUserInstruction
+	}
+
+	return []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleSystem, Content: systemPrompt},
+		{Role: openai.ChatMessageRoleUser, Content: content},
+		{Role: openai.ChatMessageRoleUser, Content: finalInstruction},
+	}
+}
+
 func (c *OpenAIClient) SummarizeChatHistories(ctx context.Context, llmFriendlyChatHistories string, language string) (*openai.ChatCompletionResponse, error) {
 	trace := recapExecutionTraceFromContext(ctx)
 	if trace != nil {
@@ -911,16 +926,12 @@ func (c *OpenAIClient) SummarizeChatHistories(ctx context.Context, llmFriendlyCh
 		return nil, err
 	}
 
-	messages := []openai.ChatCompletionMessage{
-		{
-			Role:    openai.ChatMessageRoleSystem,
-			Content: c.recapSystemPrompt(ChatHistorySummarizationSystemPrompt),
-		},
-		{
-			Role:    openai.ChatMessageRoleUser,
-			Content: sb.String() + recapFactCheckUserInstruction,
-		},
-	}
+	messages := chatDerivedMessages(
+		c.recapSystemPrompt(ChatHistorySummarizationSystemPrompt),
+		sb.String(),
+		recapFinalInstruction,
+		c.recapFactCheckEnabled,
+	)
 
 	return c.completeRecap(ctx, "recap", "Summarize Chat Histories", messages)
 }
@@ -1138,16 +1149,12 @@ func (c *OpenAIClient) SarcasticCondense(ctx context.Context, chatHistory string
 		return "", err
 	}
 
-	messages := []openai.ChatCompletionMessage{
-		{
-			Role:    openai.ChatMessageRoleSystem,
-			Content: c.recapSystemPrompt(SarcasticCondensedSystemPrompt),
-		},
-		{
-			Role:    openai.ChatMessageRoleUser,
-			Content: userPrompt.String() + recapFactCheckUserInstruction,
-		},
-	}
+	messages := chatDerivedMessages(
+		c.recapSystemPrompt(SarcasticCondensedSystemPrompt),
+		userPrompt.String(),
+		condensedFinalInstruction,
+		c.recapFactCheckEnabled,
+	)
 
 	temperature := float32(0.7)
 	usedModel := c.sarcasticCondensedModelName
