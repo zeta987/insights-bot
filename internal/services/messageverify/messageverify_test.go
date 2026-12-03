@@ -1,0 +1,435 @@
+package messageverify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gotd/td/tgerr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/nekomeowww/insights-bot/ent"
+	"github.com/nekomeowww/insights-bot/internal/configs"
+	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
+)
+
+type testService struct {
+	*Service
+
+	tombstoner *fakeTombstoner
+	logs       *observer.ObservedLogs
+	sleeps     []time.Duration
+}
+
+// newConnectedTestService returns an enabled service whose session is
+// connected to rpc. It never talks to Telegram.
+func newConnectedTestService(t *testing.T, rpc rpcClient) *testService {
+	t.Helper()
+
+	testLogger, logs := newTestLogger()
+	tombstoner := &fakeTombstoner{}
+	botID := newTestBotID(t)
+
+	service := newService(configs.SectionTelegram{
+		APIID:    1,
+		APIHash:  testAPIHash,
+		BotToken: strconv.FormatInt(botID, 10) + ":" + testBotTokenSecret,
+	}, testLogger, testRedis, tombstoner)
+	require.True(t, service.enabled)
+
+	ts := &testService{Service: service, tombstoner: tombstoner, logs: logs}
+
+	var mu sync.Mutex
+
+	service.sleep = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		defer mu.Unlock()
+
+		ts.sleeps = append(ts.sleeps, d)
+
+		return nil
+	}
+
+	service.settled = make(chan struct{})
+	service.publish(rpc)
+
+	return ts
+}
+
+func newSupergroupRPC(deleted ...int) *fakeRPC {
+	rpc := &fakeRPC{channelID: testChannelID, accessHash: testAccessHash, deleted: map[int]bool{}, missing: map[int]bool{}}
+	for _, id := range deleted {
+		rpc.deleted[id] = true
+	}
+
+	return rpc
+}
+
+func newBasicGroupRPC(deleted ...int) *fakeRPC {
+	rpc := &fakeRPC{chatID: testBasicGroupID, deleted: map[int]bool{}, missing: map[int]bool{}}
+	for _, id := range deleted {
+		rpc.deleted[id] = true
+	}
+
+	return rpc
+}
+
+func rangeIDs(from, to int64) []int64 {
+	ids := make([]int64, 0, to-from+1)
+	for id := from; id <= to; id++ {
+		ids = append(ids, id)
+	}
+
+	return ids
+}
+
+func TestRemoveDeletedInSupergroup(t *testing.T) {
+	rpc := newSupergroupRPC(5, 150, 250)
+	rpc.missing[7] = true
+	service := newConnectedTestService(t, rpc)
+
+	// Two rows of message 150, as edits and media rewrites may keep, and a row
+	// of another chat that is never checked.
+	histories := newHistories(testSupergroupChatID, rangeIDs(1, 250)...)
+	histories = append(histories, newHistories(testSupergroupChatID, 150)...)
+	histories = append(histories, &ent.ChatHistories{ChatID: testSupergroupChatID + 1, MessageID: 5})
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.NoError(t, err)
+
+	want := append(rangeIDs(1, 4), rangeIDs(6, 149)...)
+	want = append(want, rangeIDs(151, 249)...)
+	want = append(want, 5)
+	assert.Equal(t, want, messageIDsOf(kept), "kept in order; a missing ID counts as present")
+
+	batches := rpc.recordedBatches()
+	require.Len(t, batches, 3)
+	assert.Len(t, batches[0], 100)
+	assert.Len(t, batches[1], 100)
+	assert.Len(t, batches[2], 50)
+	assert.Equal(t, 1, rpc.getChannelsCalls)
+
+	assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, messageIDs: []int64{5, 150, 250}}}, service.tombstoner.recorded())
+
+	accessHash, found, err := service.store.channelAccessHash(context.Background(), testChannelID)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, testAccessHash, accessHash)
+
+	// The next check uses the cached access hash.
+	_, err = service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+	require.NoError(t, err)
+	assert.Equal(t, 1, rpc.getChannelsCalls)
+	assert.Len(t, service.tombstoner.recorded(), 1, "nothing deleted, nothing tombstoned")
+}
+
+func TestRemoveDeletedRefreshesAStaleAccessHash(t *testing.T) {
+	rpc := newSupergroupRPC(2)
+	service := newConnectedTestService(t, rpc)
+
+	require.NoError(t, service.store.setChannelAccessHash(context.Background(), testChannelID, 99))
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2, 3))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1, 3}, messageIDsOf(kept))
+	assert.Equal(t, 1, rpc.getChannelsCalls)
+	assert.Equal(t, []int64{99, testAccessHash}, rpc.usedHashes)
+
+	accessHash, _, err := service.store.channelAccessHash(context.Background(), testChannelID)
+	require.NoError(t, err)
+	assert.Equal(t, testAccessHash, accessHash)
+}
+
+func TestRemoveDeletedRefreshesAnAccessHashOnlyOnce(t *testing.T) {
+	rpc := newSupergroupRPC()
+	service := newConnectedTestService(t, rpc)
+
+	require.NoError(t, service.store.setChannelAccessHash(context.Background(), testChannelID, 99))
+
+	rpc.getMessagesErrs = []error{nil, tgerr.New(400, "CHANNEL_INVALID")}
+
+	histories := newHistories(testSupergroupChatID, 1, 2)
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.Error(t, err)
+	assert.True(t, tgerr.Is(err, "CHANNEL_INVALID"))
+	assert.Equal(t, histories, kept)
+	assert.Equal(t, 1, rpc.getChannelsCalls)
+	assert.Empty(t, service.tombstoner.recorded())
+}
+
+func TestRemoveDeletedResolvesAgainWhenEverythingIsDeleted(t *testing.T) {
+	rpc := newSupergroupRPC(1, 2)
+	service := newConnectedTestService(t, rpc)
+
+	require.NoError(t, service.store.setChannelAccessHash(context.Background(), testChannelID, testAccessHash))
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+	require.NoError(t, err)
+	assert.Empty(t, kept)
+	assert.Equal(t, 1, rpc.getChannelsCalls, "the cached hash was confirmed first")
+	assert.Equal(t, []tombstoneCall{{chatID: testSupergroupChatID, messageIDs: []int64{1, 2}}}, service.tombstoner.recorded())
+
+	// When the bot lost access, confirming fails and nothing is tombstoned.
+	rpc.forbidden = true
+
+	histories := newHistories(testSupergroupChatID, 1, 2)
+	kept, err = service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.ErrorIs(t, err, errChannelForbidden)
+	assert.Equal(t, histories, kept)
+	assert.Len(t, service.tombstoner.recorded(), 1)
+}
+
+func TestRemoveDeletedInBasicGroup(t *testing.T) {
+	rpc := newBasicGroupRPC(3, 120)
+	service := newConnectedTestService(t, rpc)
+
+	histories := newHistories(testBasicGroupChatID, rangeIDs(1, 120)...)
+
+	kept, err := service.RemoveDeleted(context.Background(), testBasicGroupChatID, telegram.ChatTypeGroup, histories)
+	require.NoError(t, err)
+
+	want := append([]int64{1, 2}, rangeIDs(4, 119)...)
+	assert.Equal(t, want, messageIDsOf(kept))
+	assert.Len(t, rpc.recordedBatches(), 2)
+	assert.Zero(t, rpc.getChannelsCalls)
+	assert.Equal(t, []tombstoneCall{{basicGroup: true, messageIDs: []int64{3, 120}}}, service.tombstoner.recorded())
+}
+
+func TestRemoveDeletedFailsOnMessagesOfAnotherChat(t *testing.T) {
+	rpc := newBasicGroupRPC(1)
+	rpc.foreign = true
+	service := newConnectedTestService(t, rpc)
+
+	histories := newHistories(testBasicGroupChatID, 1, 2)
+
+	kept, err := service.RemoveDeleted(context.Background(), testBasicGroupChatID, telegram.ChatTypeGroup, histories)
+	require.ErrorIs(t, err, errPeerMismatch)
+	assert.Equal(t, histories, kept)
+	assert.Empty(t, service.tombstoner.recorded())
+}
+
+func TestRemoveDeletedFailsOpen(t *testing.T) {
+	t.Run("RequestError", func(t *testing.T) {
+		rpc := newSupergroupRPC(1, 150)
+		service := newConnectedTestService(t, rpc)
+		rpc.getMessagesErrs = []error{nil, errTestRPC}
+
+		histories := newHistories(testSupergroupChatID, rangeIDs(1, 150)...)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.ErrorIs(t, err, errTestRPC)
+		assert.Equal(t, histories, kept, "no batch counts when one fails")
+		assert.Empty(t, service.tombstoner.recorded())
+	})
+
+	t.Run("Timeout", func(t *testing.T) {
+		rpc := newSupergroupRPC(1)
+		rpc.block = true
+		service := newConnectedTestService(t, rpc)
+		service.budget = 50 * time.Millisecond
+
+		histories := newHistories(testSupergroupChatID, 1, 2)
+		startedAt := time.Now()
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(startedAt), 5*time.Second)
+		assert.Equal(t, histories, kept)
+		assert.Empty(t, service.tombstoner.recorded())
+	})
+
+	t.Run("ResolveError", func(t *testing.T) {
+		rpc := newSupergroupRPC(1)
+		rpc.getChannelsErrs = []error{tgerr.New(400, "CHANNEL_PRIVATE")}
+		service := newConnectedTestService(t, rpc)
+
+		histories := newHistories(testSupergroupChatID, 1, 2)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.Error(t, err)
+		assert.True(t, tgerr.Is(err, "CHANNEL_PRIVATE"))
+		assert.Equal(t, histories, kept)
+	})
+
+	t.Run("NotASupergroupID", func(t *testing.T) {
+		service := newConnectedTestService(t, newSupergroupRPC(1))
+		histories := newHistories(testBasicGroupChatID, 1)
+
+		kept, err := service.RemoveDeleted(context.Background(), testBasicGroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.ErrorIs(t, err, errNotSupergroupID)
+		assert.Equal(t, histories, kept)
+	})
+}
+
+func TestRemoveDeletedHonorsFloodWaitWithinTheBudget(t *testing.T) {
+	rpc := newSupergroupRPC(2)
+	rpc.getChannelsErrs = []error{tgerr.New(420, "FLOOD_WAIT_3")}
+	rpc.getMessagesErrs = []error{tgerr.New(420, "FLOOD_WAIT_3")}
+	service := newConnectedTestService(t, rpc)
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1}, messageIDsOf(kept))
+	assert.Equal(t, []time.Duration{testFloodWaitDuration, testFloodWaitDuration}, service.sleeps)
+	assert.Equal(t, 2, rpc.getChannelsCalls)
+	assert.Len(t, rpc.recordedBatches(), 2)
+}
+
+func TestRemoveDeletedGivesUpOnAFloodWaitPastTheBudget(t *testing.T) {
+	rpc := newSupergroupRPC(2)
+	rpc.getChannelsErrs = []error{tgerr.New(420, "FLOOD_WAIT_60")}
+	service := newConnectedTestService(t, rpc)
+
+	histories := newHistories(testSupergroupChatID, 1, 2)
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.Error(t, err)
+	assert.True(t, tgerr.Is(err, tgerr.ErrFloodWait))
+	assert.Empty(t, service.sleeps)
+	assert.Equal(t, histories, kept)
+}
+
+func TestRemoveDeletedStopsRetryingFloodWaits(t *testing.T) {
+	rpc := newSupergroupRPC()
+	for range maxFloodWaits + 1 {
+		rpc.getChannelsErrs = append(rpc.getChannelsErrs, tgerr.New(420, "FLOOD_WAIT_1"))
+	}
+
+	service := newConnectedTestService(t, rpc)
+
+	_, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1))
+	require.Error(t, err)
+	assert.Len(t, service.sleeps, maxFloodWaits)
+}
+
+func TestRemoveDeletedLeavesDeletedMessagesOutWhenTombstoningFails(t *testing.T) {
+	rpc := newSupergroupRPC(2)
+	service := newConnectedTestService(t, rpc)
+	service.tombstoner.err = errors.New("database is down")
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2, 3))
+	require.ErrorContains(t, err, "database is down")
+	assert.Equal(t, []int64{1, 3}, messageIDsOf(kept))
+}
+
+func TestRemoveDeletedChecksOnlyGroups(t *testing.T) {
+	rpc := newSupergroupRPC(1)
+	service := newConnectedTestService(t, rpc)
+
+	for _, chatType := range []telegram.ChatType{telegram.ChatTypePrivate, telegram.ChatTypeChannel, "unknown"} {
+		histories := newHistories(testSupergroupChatID, 1, 2)
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, chatType, histories)
+		require.NoError(t, err)
+		assert.Equal(t, histories, kept, chatType)
+	}
+
+	kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, nil)
+	require.NoError(t, err)
+	assert.Nil(t, kept)
+
+	assert.Empty(t, rpc.recordedBatches())
+	assert.Zero(t, rpc.getChannelsCalls)
+}
+
+func TestRemoveDeletedNeverLogsSecrets(t *testing.T) {
+	rpc := newSupergroupRPC(2)
+	rpc.getMessagesErrs = []error{errors.New("failure")}
+	service := newConnectedTestService(t, rpc)
+
+	_, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+	require.Error(t, err)
+
+	_, err = service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+	require.NoError(t, err)
+	require.NotZero(t, service.logs.Len())
+
+	for _, entry := range service.logs.All() {
+		logged := fmt.Sprint(entry.Message, entry.ContextMap())
+		for _, secret := range []string{secretText, testAPIHash, testBotTokenSecret, strconv.FormatInt(testAccessHash, 10)} {
+			assert.NotContains(t, logged, secret)
+		}
+	}
+}
+
+func TestDisabledServiceKeepsEverything(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config configs.SectionTelegram
+		level  zapcore.Level
+	}{
+		{name: "NoAPIID", config: configs.SectionTelegram{APIHash: testAPIHash, BotToken: "1:token"}, level: zapcore.InfoLevel},
+		{name: "NoAPIHash", config: configs.SectionTelegram{APIID: 1, BotToken: "1:token"}, level: zapcore.InfoLevel},
+		{name: "NoBotToken", config: configs.SectionTelegram{APIID: 1, APIHash: testAPIHash}, level: zapcore.InfoLevel},
+		{name: "BadBotToken", config: configs.SectionTelegram{APIID: 1, APIHash: testAPIHash, BotToken: "token"}, level: zapcore.WarnLevel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testLogger, logs := newTestLogger()
+			tombstoner := &fakeTombstoner{}
+			service := newService(tc.config, testLogger, testRedis, tombstoner)
+
+			assert.False(t, service.enabled)
+			require.Equal(t, 1, logs.Len())
+			assert.Equal(t, tc.level, logs.All()[0].Level)
+			assert.NotContains(t, logs.All()[0].Message, testAPIHash)
+
+			require.NoError(t, service.start(context.Background()))
+			assert.Nil(t, service.cancel, "no goroutine runs")
+
+			histories := newHistories(testSupergroupChatID, 1, 2)
+
+			kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+			require.NoError(t, err)
+			assert.Equal(t, histories, kept)
+			assert.Empty(t, tombstoner.recorded())
+
+			require.NoError(t, service.stop(context.Background()))
+			assert.Equal(t, 1, logs.Len(), "one log line, at startup")
+		})
+	}
+
+	testLogger, logs := newTestLogger()
+	service := newService(configs.SectionTelegram{APIID: 1, APIHash: testAPIHash, BotToken: "1:token"}, testLogger, nil, &fakeTombstoner{})
+	assert.False(t, service.enabled, "no Redis to keep the session")
+	assert.Equal(t, 1, logs.Len())
+}
+
+func TestNopKeepsEverything(t *testing.T) {
+	histories := newHistories(testSupergroupChatID, 1, 2)
+
+	kept, err := Nop.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+	require.NoError(t, err)
+	assert.Equal(t, histories, kept)
+}
+
+func TestEnabledServiceNeverLogsSecrets(t *testing.T) {
+	testLogger, logs := newTestLogger()
+	service := newService(configs.SectionTelegram{APIID: 1, APIHash: testAPIHash, BotToken: "42:" + testBotTokenSecret}, testLogger, testRedis, &fakeTombstoner{})
+
+	assert.True(t, service.enabled)
+	assert.Equal(t, int64(42), service.botID)
+
+	for _, entry := range logs.All() {
+		logged := fmt.Sprint(entry.Message, entry.ContextMap())
+		assert.NotContains(t, logged, testAPIHash)
+		assert.NotContains(t, logged, testBotTokenSecret)
+	}
+}
+
+func TestBotIDFromToken(t *testing.T) {
+	botID, ok := botIDFromToken("123456789:AAE-secret")
+	assert.True(t, ok)
+	assert.Equal(t, int64(123456789), botID)
+
+	for _, token := range []string{"", "123456789", "bot:123", "-5:abc", "0:abc"} {
+		_, ok := botIDFromToken(token)
+		assert.False(t, ok, token)
+	}
+}

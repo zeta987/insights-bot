@@ -127,6 +127,9 @@ type SectionTelegram struct {
 	BotWebhookURL  string
 	BotWebhookPort string
 	BotAPIEndpoint string
+	// APIID and APIHash log the bot in to MTProto to find deleted messages.
+	APIID   int
+	APIHash string
 }
 
 type SectionRedis struct {
@@ -305,6 +308,7 @@ func NewConfig() func() (*Config, error) {
 
 		autoRecapTestChatID, _ := strconv.ParseInt(getEnv(EnvAutoRecapTestChatID), 10, 64)
 		autoRecapTestEnabled := getEnv(EnvAutoRecapTestEnabled) == "true" || getEnv(EnvAutoRecapTestEnabled) == "1"
+		telegramAPIID, telegramAPIHash := parseTelegramAPICredentials(getEnv)
 
 		return &Config{
 			MediaUnderstanding:   parseMediaUnderstanding(getEnv),
@@ -314,6 +318,8 @@ func NewConfig() func() (*Config, error) {
 				BotWebhookURL:  getEnv(EnvTelegramBotWebhookURL),
 				BotWebhookPort: getEnv(EnvTelegramBotWebhookPort),
 				BotAPIEndpoint: getEnv(EnvTelegramBotAPIEndpoint),
+				APIID:          telegramAPIID,
+				APIHash:        telegramAPIHash,
 			},
 			Slack: SectionSlack{
 				Port:         getEnv(EnvSlackWebhookPort),
