@@ -23,6 +23,11 @@
 // back as messageEmpty, but they never reach chat_histories, as the Bot API
 // does not deliver a bot's own messages to it.
 //
+// A messageEmpty usually names no chat, and Telegram answers the same way for
+// an ID the bot account does not own at all. Tombstones therefore stay in the
+// chat that was checked, for basic groups too: a stored row of another chat
+// with the same message ID is never touched.
+//
 // Failure policy: checking fails open. A call has a time budget
 // (DefaultBudget). A FLOOD_WAIT is waited out only if it ends within the
 // budget. When the session is not connected, a request fails or the budget
@@ -85,11 +90,10 @@ type Verifier interface {
 	RemoveDeleted(ctx context.Context, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error)
 }
 
-// Tombstoner clears the stored content of deleted messages.
+// Tombstoner clears the stored content of deleted messages of one chat.
 // *chathistories.Model implements it.
 type Tombstoner interface {
 	TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error
-	TombstoneBasicGroupChatHistories(messageIDs []int64) error
 }
 
 var (
@@ -292,12 +296,7 @@ func (s *Service) removeDeleted(
 		zap.Int64s("deleted_message_ids", deletedIDs),
 	)
 
-	if chatType == telegram.ChatTypeGroup {
-		err = s.tombstoner.TombstoneBasicGroupChatHistories(deletedIDs)
-	} else {
-		err = s.tombstoner.TombstoneTelegramChatHistories(chatID, deletedIDs)
-	}
-
+	err = s.tombstoner.TombstoneTelegramChatHistories(chatID, deletedIDs)
 	if err != nil {
 		return kept, fmt.Errorf("tombstone deleted messages of chat %d: %w", chatID, err)
 	}

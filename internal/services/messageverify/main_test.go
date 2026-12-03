@@ -67,7 +67,6 @@ func newTestBotID(t *testing.T) int64 {
 
 type tombstoneCall struct {
 	chatID     int64
-	basicGroup bool
 	messageIDs []int64
 }
 
@@ -79,10 +78,6 @@ type fakeTombstoner struct {
 
 func (f *fakeTombstoner) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
 	return f.record(tombstoneCall{chatID: chatID, messageIDs: messageIDs})
-}
-
-func (f *fakeTombstoner) TombstoneBasicGroupChatHistories(messageIDs []int64) error {
-	return f.record(tombstoneCall{basicGroup: true, messageIDs: messageIDs})
 }
 
 func (f *fakeTombstoner) record(call tombstoneCall) error {

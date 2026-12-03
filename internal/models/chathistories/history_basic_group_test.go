@@ -12,11 +12,11 @@ import (
 )
 
 // storeTestHistory records one message of a chat with the given type, sent a
-// minute ago and last written at updatedAt.
+// minute ago and last written at updatedAt 1.
 func storeTestHistory(t *testing.T, chatID int64, chatType telegram.ChatType, messageID, repliedToMessageID int64, text, repliedToText string) {
 	t.Helper()
 
-	sentAt := time.Now().Add(-time.Minute).UnixMilli()
+	sentAt := time.Now().Add(-time.Minute)
 
 	_, err := model.ent.ChatHistories.Create().
 		SetChatID(chatID).
@@ -27,62 +27,40 @@ func storeTestHistory(t *testing.T, chatID int64, chatType telegram.ChatType, me
 		SetText(text).
 		SetRepliedToMessageID(repliedToMessageID).
 		SetRepliedToText(repliedToText).
-		SetChattedAt(sentAt).
-		SetCreatedAt(sentAt).
+		SetChattedAt(sentAt.UnixMilli()).
+		SetCreatedAt(sentAt.UnixMilli()).
 		SetUpdatedAt(1).
 		Save(context.Background())
 	require.NoError(t, err)
 }
 
-func TestTombstoneBasicGroupChatHistories(t *testing.T) {
-	groupA := newEditTestChat(t)
-	groupB := newEditTestChat(t)
-	supergroup := newEditTestChat(t)
-	private := newEditTestChat(t)
+// MTProto answers a deleted message, and an ID the bot account does not own,
+// with a messageEmpty that names no chat. A basic group tombstone must
+// therefore stay in the chat that was checked: the same ID may name a message
+// of another basic group the bot is in.
+func TestTombstoningBasicGroupMessagesStaysInTheCheckedChat(t *testing.T) {
+	checked := newEditTestChat(t)
+	other := newEditTestChat(t)
 
-	// A bot numbers the messages of its basic groups and private chats in
-	// one sequence, so these IDs are unique to this test across the shared
-	// database. Supergroups number their messages on their own.
 	base := time.Now().UnixNano()
-	deletedInA, deletedInB, kept := base+1, base+2, base+3
+	deleted, reply := base+1, base+2
 
-	storeTestHistory(t, groupA, telegram.ChatTypeGroup, deletedInA, 0, "secret A", "")
-	storeTestHistory(t, groupA, telegram.ChatTypeGroup, kept, deletedInA, "re: A", "secret A")
-	storeTestHistory(t, groupB, telegram.ChatTypeGroup, deletedInB, 0, "secret B", "")
-	storeTestHistory(t, supergroup, telegram.ChatTypeSuperGroup, deletedInA, 0, "same ID elsewhere", "")
-	storeTestHistory(t, supergroup, telegram.ChatTypeSuperGroup, base+4, deletedInA, "re: elsewhere", "same ID elsewhere")
-	storeTestHistory(t, private, telegram.ChatTypePrivate, deletedInB, 0, "private", "")
+	storeTestHistory(t, checked, telegram.ChatTypeGroup, deleted, 0, "secret", "")
+	storeTestHistory(t, checked, telegram.ChatTypeGroup, reply, deleted, "re: secret", "secret")
+	storeTestHistory(t, other, telegram.ChatTypeGroup, deleted, 0, "same ID elsewhere", "")
+	storeTestHistory(t, other, telegram.ChatTypeGroup, reply, deleted, "re: elsewhere", "same ID elsewhere")
 
-	// Duplicates, an ID that was never recorded and an empty call are fine.
-	require.NoError(t, model.TombstoneBasicGroupChatHistories([]int64{deletedInA, deletedInB, deletedInA, base + 99}))
-	require.NoError(t, model.TombstoneBasicGroupChatHistories(nil))
+	require.NoError(t, model.TombstoneTelegramChatHistories(checked, []int64{deleted, deleted, base + 99}))
 
-	for _, tombstone := range []struct {
-		chatID    int64
-		messageID int64
-	}{{groupA, deletedInA}, {groupB, deletedInB}} {
-		row := storedHistory(t, tombstone.chatID, int(tombstone.messageID))
-		assert.Empty(t, row.Text)
-		assert.Greater(t, row.UpdatedAt, int64(1))
-	}
+	tombstone := storedHistory(t, checked, int(deleted))
+	assert.Empty(t, tombstone.Text)
+	assert.Greater(t, tombstone.UpdatedAt, int64(1))
+	assert.Empty(t, storedHistory(t, checked, int(reply)).RepliedToText)
+	assert.Equal(t, []int64{reply}, windowMessageIDs(t, checked))
 
-	reply := storedHistory(t, groupA, int(kept))
-	assert.Equal(t, "re: A", reply.Text)
-	assert.Empty(t, reply.RepliedToText)
-	assert.Equal(t, int64(1), reply.UpdatedAt, "replied_to_text is not part of a recap prompt")
-
-	elsewhere := storedHistory(t, supergroup, int(deletedInA))
-	assert.Equal(t, "same ID elsewhere", elsewhere.Text, "supergroups are not basic groups")
+	elsewhere := storedHistory(t, other, int(deleted))
+	assert.Equal(t, "same ID elsewhere", elsewhere.Text, "another basic group keeps its message")
 	assert.Equal(t, int64(1), elsewhere.UpdatedAt)
-	assert.Equal(t, "same ID elsewhere", storedHistory(t, supergroup, int(base+4)).RepliedToText)
-
-	assert.Equal(t, "private", storedHistory(t, private, int(deletedInB)).Text)
-
-	assert.Equal(t, []int64{kept}, windowMessageIDs(t, groupA))
-	assert.Empty(t, windowMessageIDs(t, groupB))
-
-	// Tombstoning again changes nothing but updated_at.
-	require.NoError(t, model.TombstoneBasicGroupChatHistories([]int64{deletedInA}))
-	assert.Empty(t, storedHistory(t, groupA, int(deletedInA)).Text)
-	assert.Equal(t, []int64{kept}, windowMessageIDs(t, groupA))
+	assert.Equal(t, "same ID elsewhere", storedHistory(t, other, int(reply)).RepliedToText)
+	assert.Equal(t, []int64{deleted, reply}, windowMessageIDs(t, other))
 }

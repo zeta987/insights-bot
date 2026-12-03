@@ -199,7 +199,29 @@ func TestRemoveDeletedInBasicGroup(t *testing.T) {
 	assert.Equal(t, want, messageIDsOf(kept))
 	assert.Len(t, rpc.recordedBatches(), 2)
 	assert.Zero(t, rpc.getChannelsCalls)
-	assert.Equal(t, []tombstoneCall{{basicGroup: true, messageIDs: []int64{3, 120}}}, service.tombstoner.recorded())
+	assert.Equal(t, []tombstoneCall{{chatID: testBasicGroupChatID, messageIDs: []int64{3, 120}}}, service.tombstoner.recorded())
+}
+
+func TestRemoveDeletedTombstonesBasicGroupMessagesOnlyInTheCheckedChat(t *testing.T) {
+	// Telegram answers an ID this bot account does not own with the same
+	// peerless messageEmpty as a deleted message, so 7 counts as deleted. The
+	// tombstone must not reach message 7 of another basic group, which may be
+	// a different message that still exists.
+	const unowned = 7
+
+	rpc := newBasicGroupRPC(unowned)
+	service := newConnectedTestService(t, rpc)
+
+	otherGroupChatID := int64(testBasicGroupChatID - 1)
+	histories := newHistories(testBasicGroupChatID, 6, unowned, 8)
+	histories = append(histories, newHistories(otherGroupChatID, unowned)...)
+
+	kept, err := service.RemoveDeleted(context.Background(), testBasicGroupChatID, telegram.ChatTypeGroup, histories)
+	require.NoError(t, err)
+
+	assert.Equal(t, []*ent.ChatHistories{histories[0], histories[2], histories[3]}, kept, "the other group's row is kept as it is")
+	assert.Equal(t, [][]int{{6, unowned, 8}}, rpc.recordedBatches(), "only the checked chat is asked about")
+	assert.Equal(t, []tombstoneCall{{chatID: testBasicGroupChatID, messageIDs: []int64{unowned}}}, service.tombstoner.recorded())
 }
 
 func TestRemoveDeletedFailsOnMessagesOfAnotherChat(t *testing.T) {

@@ -117,7 +117,9 @@ func (c *checker) supergroupDeleted(ctx context.Context, chatID int64, ids []int
 
 // basicGroupDeleted returns which of ids Telegram reports deleted in a basic
 // group. Messages of basic groups live in the common message box of the bot
-// account, where every ID names one message.
+// account, where every ID names one message. A messageEmpty there names no
+// chat, and an ID the account does not own comes back the same way, so the
+// caller tombstones what this returns in chatID only.
 func (c *checker) basicGroupDeleted(ctx context.Context, chatID int64, ids []int) ([]int, error) {
 	mtprotoChatID, err := basicGroupMTProtoID(chatID)
 	if err != nil {
