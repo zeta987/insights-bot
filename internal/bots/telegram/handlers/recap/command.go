@@ -48,10 +48,13 @@ func NewRecapCommandHandler() func(NewCommandHandlerParams) *CommandHandler {
 	}
 }
 
-// newRecapSelectHoursInlineKeyboardButtons creates the hours selection buttons for recap
+// newRecapSelectHoursInlineKeyboardButtons creates the hours selection buttons for recap,
+// labeled in the UI language of the group chatID, also when they are sent
+// in a private chat.
 func newRecapSelectHoursInlineKeyboardButtons(c *tgbot.Context, chatID int64, chatTitle string, recapMode tgchat.AutoRecapSendMode) (tgbotapi.InlineKeyboardMarkup, error) {
 	buttons := make([][]tgbotapi.InlineKeyboardButton, 0)
 	buttonRow := make([]tgbotapi.InlineKeyboardButton, 0)
+	locale := chathistories.NewRecapLocale(c.I18n, c.LanguageForChat(chatID))
 
 	for i, hour := range RecapSelectHourAvailable {
 		callbackData, marshalErr := c.Bot.AssignOneCallbackQueryData(SelectHourAction, recap.SelectHourCallbackQueryData{
@@ -61,7 +64,7 @@ func newRecapSelectHoursInlineKeyboardButtons(c *tgbot.Context, chatID int64, ch
 			RecapMode: recapMode,
 		})
 		buttonRow = append(buttonRow, tgbotapi.NewInlineKeyboardButtonData(
-			RecapSelectHourAvailableText[hour],
+			locale.HourCount(hour),
 			lo.Must(callbackData, marshalErr),
 		))
 

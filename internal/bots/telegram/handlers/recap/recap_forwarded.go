@@ -17,7 +17,7 @@ import (
 
 func (h *CommandHandler) handleRecapForwardedStartCommand(c *tgbot.Context) (tgbot.Response, error) {
 	if !lo.Contains([]telegram.ChatType{telegram.ChatTypePrivate}, telegram.ChatType(c.Update.Message.Chat.Type)) {
-		return nil, tgbot.NewMessageError("该命令当前只能在私聊中使用哦！")
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.recapForwardedStart.privateOnly"))
 	}
 
 	has, err := h.chathistories.HasOngoingRecapForwardedFromPrivateMessages(c.Update.Message.From.ID)
@@ -42,7 +42,7 @@ func (h *CommandHandler) handleRecapForwardedStartCommand(c *tgbot.Context) (tgb
 		return nil, err
 	}
 
-	return c.NewMessageReplyTo("没问题，请将你需要总结的消息在 2 小时内发给我吧。发送完毕后可以通过发送 /recap_forwarded 给我来开始总结哦！", c.Update.Message.MessageID), nil
+	return c.NewMessageReplyTo(c.T("commands.groups.recap.commands.recapForwardedStart.started"), c.Update.Message.MessageID), nil
 }
 
 func (h *CommandHandler) handleRecapForwardedStartShouleCancel(c *tgbot.Context) (bool, error) {
@@ -60,17 +60,17 @@ func (h *CommandHandler) handleRecapForwardedStartCancelCommand(c *tgbot.Context
 		return nil, err
 	}
 
-	return c.NewMessageReplyTo("好的，已经帮你把消息清理掉了，如果需要总结转发的消息，可以再次发送 /recap_forwarded_start 开始操作。", c.Update.Message.MessageID), nil
+	return c.NewMessageReplyTo(c.T("commands.groups.recap.commands.recapForwardedStart.cancelled"), c.Update.Message.MessageID), nil
 }
 
 func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Response, error) {
 	if !lo.Contains([]telegram.ChatType{telegram.ChatTypePrivate}, telegram.ChatType(c.Update.Message.Chat.Type)) {
-		return nil, tgbot.NewMessageError("该命令当前只能在私聊中使用哦！")
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.recapForwarded.privateOnly"))
 	}
 
 	waitingMessage, err := c.Bot.Send(tgbotapi.NewMessage(
 		c.Update.Message.From.ID,
-		"正在为已经接收到的聊天记录生成回顾，请稍等...",
+		c.T("commands.groups.recap.commands.recapForwarded.generating"),
 	))
 	if err != nil {
 		h.logger.Error("failed to send waiting message", zap.Error(err))
@@ -78,20 +78,20 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 
 	histories, err := h.chathistories.FindPrivateForwardedChatHistories(c.Update.Message.From.ID)
 	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天记录回顾生成失败，请稍后再试！").WithReply(c.Update.Message)
+		return nil, tgbot.NewExceptionError(err).WithMessage(c.T("commands.groups.recap.commands.recapForwarded.failed")).WithReply(c.Update.Message)
 	}
 	if len(histories) < 5 {
-		return nil, tgbot.NewMessageError("目前收到的聊天记录不足 5 条哦，要再多发送给我一些之后之后再试试吗？").WithReply(c.Update.Message)
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.recapForwarded.notEnoughMessages")).WithReply(c.Update.Message)
 	}
 
 	summarizations, recapTrace, err := h.chathistories.SummarizePrivateForwardedChatHistories(c.Update.Message.From.ID, histories)
 	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天记录回顾生成失败，请稍后再试！").WithReply(c.Update.Message)
+		return nil, tgbot.NewExceptionError(err).WithMessage(c.T("commands.groups.recap.commands.recapForwarded.failed")).WithReply(c.Update.Message)
 	}
 
 	summarizations = lo.Filter(summarizations, func(item string, _ int) bool { return item != "" })
 	if len(summarizations) == 0 {
-		return nil, tgbot.NewMessageError("聊天记录回顾生成失败，请稍后再试！").WithReply(c.Update.Message)
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.recapForwarded.failed")).WithReply(c.Update.Message)
 	}
 
 	var sourceHistory strings.Builder
@@ -106,7 +106,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 	condensedSummary, condensedTrace, condensedErr := h.chathistories.GenSarcasticCondensedFromText(c.Update.Message.From.ID, sourceHistory.String())
 	condensedSummary = strings.TrimSpace(condensedSummary)
 	if condensedErr != nil || condensedSummary == "" {
-		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, "轉發訊息的聊天回顧")
+		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, c.T("commands.groups.recap.commands.recapForwarded.fallbackCondensed"))
 	}
 
 	initiatorName := strings.TrimSpace(c.Update.Message.From.FirstName + " " + c.Update.Message.From.LastName)
@@ -115,7 +115,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 	}
 	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
 		Locale:           chathistories.NewRecapLocale(c.I18n, c.Language()),
-		Title:            "轉發訊息",
+		Title:            c.T("commands.groups.recap.commands.recapForwarded.title"),
 		InitiatorName:    initiatorName,
 		InitiatorUserID:  c.Update.Message.From.ID,
 		CondensedSummary: condensedSummary,
@@ -153,10 +153,10 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 	}
 
 	if sendErr != nil {
-		return nil, tgbot.NewExceptionError(sendErr).WithMessage("聊天记录回顾发送失败，请稍后再试！").WithReply(c.Update.Message)
+		return nil, tgbot.NewExceptionError(sendErr).WithMessage(c.T("commands.groups.recap.commands.recapForwarded.sendFailed")).WithReply(c.Update.Message)
 	}
 
-	completion := tgbotapi.NewMessage(c.Update.Message.Chat.ID, "总结完成，如果你觉得不满意，可以再次发送 /recap_forwarded 重新生成哦！如果觉得满意，并且希望进行其他的总结操作，可以在开始前发送 /cancel 来清空当前已经接收到的消息，如果不进行操作，缓存的消息将会在 2 小时后被自动清理。")
+	completion := tgbotapi.NewMessage(c.Update.Message.Chat.ID, c.T("commands.groups.recap.commands.recapForwarded.completed"))
 	completion.ReplyToMessageID = c.Update.Message.MessageID
 	if _, sendErr := c.Bot.Send(completion); sendErr != nil {
 		h.logger.Error("failed to send forwarded recap completion message", zap.Error(sendErr))

@@ -130,9 +130,14 @@ func TestLiteralMessageKeysExistInEnglishLocale(t *testing.T) {
 
 	// The scan must have found the keys used across the bots, otherwise it
 	// silently checks nothing.
-	require.Greater(t, len(keys), 20)
+	require.Greater(t, len(keys), 120)
 	require.Contains(t, keys, "system.errors.unexpected")
 	require.Contains(t, keys, "commands.groups.summarization.commands.smr.reading")
+	require.Contains(t, keys, "commands.groups.recap.commands.language.toast")
+	require.Contains(t, keys, "modules.telegram.recap.richRecap.heading")
+	// Keys passed through helpers, such as the start-chat guides, are found
+	// by their shape.
+	require.Contains(t, keys, "commands.groups.recap.commands.subscribeRecap.neverStartedChat")
 
 	missing := make([]string, 0)
 

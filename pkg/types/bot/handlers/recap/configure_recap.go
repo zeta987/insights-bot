@@ -23,6 +23,16 @@ type ConfigureRecapCompleteActionData struct {
 	FromID int64 `json:"fromId"`
 }
 
+// ConfigureRecapLanguageActionData selects the UI language of a group from
+// the /configure_recap menu or the /language panel. Panel names the panel
+// to re-render in the new language.
+type ConfigureRecapLanguageActionData struct {
+	Language string `json:"language"`
+	ChatID   int64  `json:"chatId"`
+	FromID   int64  `json:"fromId"`
+	Panel    string `json:"panel"`
+}
+
 type ConfigureAutoRecapRatesPerDayActionData struct {
 	Rates  int   `json:"rates"`
 	ChatID int64 `json:"chatId"`
