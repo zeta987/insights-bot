@@ -151,6 +151,8 @@ type fakeVerifier struct {
 	deleted []int64
 	// tombstoner tombstones the deleted messages; nil makes tombstoning fail.
 	tombstoner *Model
+	// missTombstones reports tombstoning done without touching any row.
+	missTombstones bool
 	// checkErr makes checking fail.
 	checkErr error
 	// whileChecking runs after the deleted messages were tombstoned.
@@ -170,8 +172,10 @@ func (v *fakeVerifier) RemoveDeleted(_ context.Context, chatID int64, _ telegram
 		return kept, errTombstoneUnavailable
 	}
 
-	if err := v.tombstoner.TombstoneTelegramChatHistories(chatID, v.deleted); err != nil {
-		return kept, err
+	if !v.missTombstones {
+		if err := v.tombstoner.TombstoneTelegramChatHistories(chatID, v.deleted); err != nil {
+			return kept, err
+		}
 	}
 
 	if v.whileChecking != nil {
@@ -233,6 +237,19 @@ func TestVerifyRecapWindowKeepsTheSnapshotWhenTombstoningFails(t *testing.T) {
 	assert.Equal(t, lo.Without(lo.RangeFrom[int64](101, 15), 103), windowMessageIDsOf(verified), "a second read would bring the deleted message back")
 	assert.Equal(t, first.SnapshotAt, verified.SnapshotAt)
 	assert.Equal(t, "message 103", storedHistory(t, f.chatID, 103).Text)
+}
+
+func TestVerifyRecapWindowLeavesOutDeletedMessagesTheTombstonesMissed(t *testing.T) {
+	f := newReuseTestFixture(t)
+	f.storeHistories()
+	f.reloadHistories()
+
+	verifier := &fakeVerifier{deleted: []int64{103}, tombstoner: f.model, missTombstones: true}
+
+	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, f.window())
+
+	assert.Equal(t, lo.Without(lo.RangeFrom[int64](101, 15), 103), windowMessageIDsOf(verified))
+	assert.GreaterOrEqual(t, verified.SnapshotAt, f.snapshotAt, "the window was read again")
 }
 
 func TestVerifyRecapWindowKeepsTheWindowWhenCheckingFails(t *testing.T) {

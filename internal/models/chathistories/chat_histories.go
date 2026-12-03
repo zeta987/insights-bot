@@ -573,8 +573,9 @@ type MessageVerifier interface {
 //
 // Deleted messages are tombstoned, which stamps them after window.SnapshotAt
 // and would keep a recap of window from ever being reused, so the window is
-// read again, once, for a fresh snapshot. Messages that arrived since are not
-// checked. Errors are logged, not returned: when checking fails the window is
+// read again, once, for a fresh snapshot, and the messages reported deleted
+// stay out of it. Messages that arrived since are not checked. Errors are
+// logged, not returned: when checking fails the window is
 // kept as it is, and when only tombstoning or the second read fails, the
 // deleted messages are left out and the first snapshot is kept.
 func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier, chatID int64, chatType telegram.ChatType, before time.Duration, window RecapWindow) RecapWindow {
@@ -606,6 +607,14 @@ func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier,
 
 		return verified
 	}
+
+	// Tombstones keep the deleted messages out of the second read; a row the
+	// tombstoning missed is left out here all the same.
+	messageID := func(history *ent.ChatHistories) (int64, bool) { return history.MessageID, true }
+	isKept := lo.SliceToMap(kept, messageID)
+	isDeleted := lo.SliceToMap(lo.Reject(window.Histories, func(history *ent.ChatHistories, _ int) bool { return isKept[history.MessageID] }), messageID)
+
+	reread.Histories = lo.Reject(reread.Histories, func(history *ent.ChatHistories, _ int) bool { return isDeleted[history.MessageID] })
 
 	return reread
 }
