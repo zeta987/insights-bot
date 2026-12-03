@@ -58,6 +58,7 @@ type OpenAIClient struct {
 	defaultSummarizationLanguage        string
 	recapTimezoneOffsetSeconds          int
 	mediaModelName                      string
+	mediaModelNameBackup                string
 	// mediaLimiter keeps a burst of media messages from taking the shared
 	// limiter's slots away from recap and summarization calls.
 	mediaLimiter ratelimit.Limiter
@@ -144,6 +145,7 @@ func NewClient(enableMetricRecordForTokens bool) func(NewClientParams) (Client, 
 			defaultSummarizationLanguage:        lo.Ternary(params.Config.OpenAI.ChatHistoriesSummarizationLanguage == "", "Simplified Chinese", params.Config.OpenAI.ChatHistoriesSummarizationLanguage),
 			recapTimezoneOffsetSeconds:          int(params.Config.TimezoneShiftSeconds),
 			mediaModelName:                      lo.Ternary(params.Config.MediaUnderstanding.ModelName == "", primaryModel, params.Config.MediaUnderstanding.ModelName),
+			mediaModelNameBackup:                normalizeModelList(params.Config.MediaUnderstanding.ModelNameBackup),
 			mediaLimiter:                        ratelimit.New(2),
 			client:                              client,
 			tiktokenEncoding:                    tokenizer,
@@ -243,6 +245,13 @@ func (c *OpenAIClient) condensedBackupModels() []string {
 
 func (c *OpenAIClient) checkBackupModels() []string {
 	return filterBackupModels(c.checkModelNameBackup, c.checkModelName)
+}
+
+// mediaModels lists the media model, then its backups in the order to try.
+func (c *OpenAIClient) mediaModels() []string {
+	primary := lo.Ternary(c.mediaModelName == "", c.modelName, c.mediaModelName)
+
+	return append([]string{primary}, filterBackupModels(c.mediaModelNameBackup, primary)...)
 }
 
 func normalizeCondensedDisplayText(content string) string {

@@ -14,6 +14,7 @@ func TestParseMediaUnderstanding(t *testing.T) {
 	defaults := parseMediaUnderstanding(env(nil))
 	require.False(t, defaults.Enabled)
 	require.Empty(t, defaults.ModelName)
+	require.Empty(t, defaults.ModelNameBackup)
 	require.Equal(t, int64(10<<20), defaults.MaxFileBytes)
 	require.Equal(t, 300, defaults.MaxVoiceSeconds)
 	require.Equal(t, 180, defaults.MaxVideoSeconds)
@@ -21,11 +22,13 @@ func TestParseMediaUnderstanding(t *testing.T) {
 	custom := parseMediaUnderstanding(env(map[string]string{
 		EnvMediaUnderstandingEnabled:         "1",
 		EnvMediaUnderstandingModelName:       " gemini-4-hydrogen ",
+		EnvMediaUnderstandingModelNameBackup: " gemini-4-argon, gemini-4-carbon ",
 		EnvMediaUnderstandingMaxFileMB:       "50",
 		EnvMediaUnderstandingMaxVoiceSeconds: "120",
 	}))
 	require.True(t, custom.Enabled)
 	require.Equal(t, "gemini-4-hydrogen", custom.ModelName)
+	require.Equal(t, "gemini-4-argon, gemini-4-carbon", custom.ModelNameBackup)
 	require.Equal(t, int64(20<<20), custom.MaxFileBytes, "capped at the Bot API download limit")
 	require.Equal(t, 120, custom.MaxVoiceSeconds)
 

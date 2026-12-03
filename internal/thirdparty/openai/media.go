@@ -159,8 +159,11 @@ func mediaUserContent(request MediaDescriptionRequest) []openai.ChatMessagePart 
 	})
 }
 
-// DescribeMedia asks the media model to describe one piece of media. It
-// returns ErrMediaUnreadable when the model says it cannot make it out.
+// DescribeMedia asks the media model to describe one piece of media, and each
+// backup model in turn while the call fails, for example because a model does
+// not take this kind of file. It returns ErrMediaUnreadable when a model says
+// it cannot make the media out; backups are not asked then, since the caller
+// tries other renderings of the media instead.
 func (c *OpenAIClient) DescribeMedia(ctx context.Context, request MediaDescriptionRequest) (string, error) {
 	promptTemplate, ok := mediaDescriptionSystemPrompts[request.Kind]
 	if !ok {
@@ -176,12 +179,37 @@ func (c *OpenAIClient) DescribeMedia(ctx context.Context, request MediaDescripti
 	}
 
 	systemPrompt := strings.ReplaceAll(promptTemplate, "{language}", language)
+	models := c.mediaModels()
 
-	model := c.mediaModelName
-	if model == "" {
-		model = c.modelName
+	var lastErr error
+
+	for idx, model := range models {
+		if idx > 0 {
+			if ctx.Err() != nil {
+				break
+			}
+
+			c.logWarn("media model failed, trying a backup model",
+				zap.String("kind", string(request.Kind)),
+				zap.String("failed_model", models[idx-1]),
+				zap.String("backup_model", model),
+				zap.Error(lastErr),
+			)
+		}
+
+		description, err := c.describeMediaWith(ctx, model, systemPrompt, request)
+		if err == nil || errors.Is(err, ErrMediaUnreadable) {
+			return description, err
+		}
+
+		lastErr = err
 	}
 
+	return "", lastErr
+}
+
+// describeMediaWith makes one description call to one model.
+func (c *OpenAIClient) describeMediaWith(ctx context.Context, model string, systemPrompt string, request MediaDescriptionRequest) (string, error) {
 	if c.mediaLimiter != nil {
 		c.mediaLimiter.Take()
 	}

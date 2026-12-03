@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,6 +138,98 @@ func TestDescribeMediaRejectsUnknownKindAndEmptyData(t *testing.T) {
 
 	_, err = client.DescribeMedia(context.Background(), MediaDescriptionRequest{Kind: MediaKindPhoto, MimeType: "image/png"})
 	require.ErrorContains(t, err, "empty")
+}
+
+func mediaAnswer(content string) http.HandlerFunc {
+	return func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write(condensedCompletionBody("resolved-media-model", content))
+	}
+}
+
+func mediaError(status int, message string) http.HandlerFunc {
+	return func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(status)
+		_, _ = writer.Write(fmt.Appendf(nil, `{"error":{"message":%q,"type":"invalid_request_error"}}`, message))
+	}
+}
+
+// newMediaBackupTestClient answers each model with its own handler and records
+// the models in the order they were asked.
+func newMediaBackupTestClient(t *testing.T, backups string, answers map[string]http.HandlerFunc) (*OpenAIClient, *[]string) {
+	t.Helper()
+
+	requested := make([]string, 0, len(answers))
+
+	server := httptest.NewServer(streamChatCompletions(func(writer http.ResponseWriter, request *http.Request) {
+		var payload mediaTestPayload
+
+		require.NoError(t, json.NewDecoder(request.Body).Decode(&payload))
+
+		requested = append(requested, payload.Model)
+
+		answer, ok := answers[payload.Model]
+		require.True(t, ok, "unexpected model %s", payload.Model)
+
+		answer(writer, request)
+	}))
+	t.Cleanup(server.Close)
+
+	config := goopenai.DefaultConfig("test-secret")
+	config.BaseURL = server.URL + "/v1"
+
+	return &OpenAIClient{
+		modelName:                    "primary-model",
+		mediaModelName:               "media-model",
+		mediaModelNameBackup:         normalizeModelList(backups),
+		defaultSummarizationLanguage: "Traditional Chinese",
+		client:                       goopenai.NewClientWithConfig(config),
+		logger:                       client.logger,
+		limiter:                      ratelimit.New(1000),
+		mediaLimiter:                 ratelimit.New(1000),
+	}, &requested
+}
+
+var testVideoRequest = MediaDescriptionRequest{Kind: MediaKindVideo, MimeType: "video/mp4", Data: []byte("fake mp4 bytes")}
+
+func TestDescribeMediaTriesBackupsWhenModelRejectsFile(t *testing.T) {
+	mediaClient, requested := newMediaBackupTestClient(t, "media-model, backup-a, backup-b", map[string]http.HandlerFunc{
+		"media-model": mediaError(http.StatusBadRequest, "video input is not supported"),
+		"backup-a":    mediaError(http.StatusInternalServerError, "upstream overloaded"),
+		"backup-b":    mediaAnswer("貓咪追逐雷射光點"),
+	})
+
+	description, err := mediaClient.DescribeMedia(context.Background(), testVideoRequest)
+
+	require.NoError(t, err)
+	require.Equal(t, "貓咪追逐雷射光點", description)
+	require.Equal(t, []string{"media-model", "backup-a", "backup-b"}, *requested, "the media model is not tried twice")
+}
+
+func TestDescribeMediaKeepsUnreadableAnswerFromBackups(t *testing.T) {
+	mediaClient, requested := newMediaBackupTestClient(t, "backup-a", map[string]http.HandlerFunc{
+		"media-model": mediaAnswer("UNREADABLE"),
+		"backup-a":    mediaAnswer("不該被問到"),
+	})
+
+	_, err := mediaClient.DescribeMedia(context.Background(), testVideoRequest)
+
+	require.ErrorIs(t, err, ErrMediaUnreadable)
+	require.Equal(t, []string{"media-model"}, *requested)
+}
+
+func TestDescribeMediaReturnsLastErrorWhenEveryModelFails(t *testing.T) {
+	mediaClient, requested := newMediaBackupTestClient(t, "backup-a", map[string]http.HandlerFunc{
+		"media-model": mediaError(http.StatusBadRequest, "video input is not supported"),
+		"backup-a":    mediaError(http.StatusBadRequest, "audio and video are not supported"),
+	})
+
+	_, err := mediaClient.DescribeMedia(context.Background(), testVideoRequest)
+
+	require.ErrorContains(t, err, "audio and video are not supported")
+	require.NotErrorIs(t, err, ErrMediaUnreadable)
+	require.Equal(t, []string{"media-model", "backup-a"}, *requested)
 }
 
 func TestNormalizeMediaDescriptionCapsLength(t *testing.T) {

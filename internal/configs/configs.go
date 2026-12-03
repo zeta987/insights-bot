@@ -82,6 +82,7 @@ const (
 	// Media understanding: recording media messages and describing them with a model.
 	EnvMediaUnderstandingEnabled         = "MEDIA_UNDERSTANDING_ENABLED"
 	EnvMediaUnderstandingModelName       = "MEDIA_UNDERSTANDING_MODEL_NAME"
+	EnvMediaUnderstandingModelNameBackup = "MEDIA_UNDERSTANDING_MODEL_NAME_backup"
 	EnvMediaUnderstandingMaxFileMB       = "MEDIA_UNDERSTANDING_MAX_FILE_MB"
 	EnvMediaUnderstandingMaxVoiceSeconds = "MEDIA_UNDERSTANDING_MAX_VOICE_SECONDS"
 	EnvMediaUnderstandingMaxVideoSeconds = "MEDIA_UNDERSTANDING_MAX_VIDEO_SECONDS"
@@ -166,8 +167,11 @@ type SectionOpenAI struct {
 // SectionMediaUnderstanding controls how media messages enter chat histories.
 // When Enabled is false, media without text is not recorded at all, as before.
 type SectionMediaUnderstanding struct {
-	Enabled         bool
-	ModelName       string
+	Enabled   bool
+	ModelName string
+	// ModelNameBackup lists models, separated by commas, that describe the
+	// media in turn when a call to the media model fails.
+	ModelNameBackup string
 	MaxFileBytes    int64
 	MaxVoiceSeconds int
 	MaxVideoSeconds int
@@ -230,6 +234,7 @@ func parseMediaUnderstanding(getEnv func(string) string) SectionMediaUnderstandi
 	return SectionMediaUnderstanding{
 		Enabled:         enabled == "true" || enabled == "1",
 		ModelName:       strings.TrimSpace(getEnv(EnvMediaUnderstandingModelName)),
+		ModelNameBackup: strings.TrimSpace(getEnv(EnvMediaUnderstandingModelNameBackup)),
 		MaxFileBytes:    maxFileMB << 20,
 		MaxVoiceSeconds: maxVoiceSeconds,
 		MaxVideoSeconds: maxVideoSeconds,
