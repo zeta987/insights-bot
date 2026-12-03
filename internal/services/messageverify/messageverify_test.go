@@ -420,6 +420,8 @@ func TestRemoveDeletedFailsOpen(t *testing.T) {
 	})
 
 	t.Run("Timeout", func(t *testing.T) {
+		// A request waits like this while gotd reconnects the published
+		// session: the call fails only when its budget runs out.
 		rpc := newSupergroupRPC(1)
 		rpc.block = true
 		service := newConnectedTestService(t, rpc)

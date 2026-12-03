@@ -39,13 +39,30 @@
 // showed present in the supergroup; see checker.supergroupDeleted.
 //
 // Failure policy: checking fails open. A call has a time budget
-// (DefaultBudget). A FLOOD_WAIT is waited out only if it ends within the
-// budget. When the session is not connected, a request fails or the budget
-// runs out, RemoveDeleted returns the histories it got together with the
-// error, and callers log the error and write the recap anyway. A deleted
-// message may then reach that recap; blocking or failing recaps whenever
-// MTProto is unavailable would be worse. Only messageEmpty counts as deleted,
-// so a confusing answer never tombstones a message that still exists.
+// (DefaultBudget), and a FLOOD_WAIT is waited out only if it ends within it.
+// When checking fails, RemoveDeleted returns the histories it got together
+// with the error, and callers log the error and write the recap anyway. A
+// deleted message may then reach that recap; blocking or failing recaps
+// whenever MTProto is unavailable would be worse. Only messageEmpty counts as
+// deleted, so a confusing answer never tombstones a message that still
+// exists.
+//
+// How soon a call fails depends on the state of the session. While the run
+// loop holds no connection (before the first one, after a failed login, or
+// while it waits to reconnect), a call fails at once with ErrNotConnected,
+// except shortly after startup, when it waits for the first connection
+// (initialConnectWait). Once logged in, gotd (v0.115.0) reconnects by itself
+// inside client.Run after an ordinary network drop, and the session stays
+// published meanwhile: a request then waits for the new connection and may
+// use the whole budget before it fails with context.DeadlineExceeded. A
+// request in flight when the connection dies fails with a dead connection
+// error instead, such as "engine forcibly closed", which wraps a
+// context.Canceled of gotd's own, or pool.ErrConnDead. A connection that
+// silently stops answering is only noticed by gotd's ping, about once a
+// minute, and until then every call waits out its budget. Callers should
+// therefore expect a failing call to take up to its budget, give it a
+// shorter deadline through ctx when they cannot wait that long, and not
+// expect ErrNotConnected to be the only error of an unavailable session.
 //
 // The service is off unless TELEGRAM_API_ID, TELEGRAM_API_HASH and the bot
 // token are set; RemoveDeleted then returns its input unchanged. It never
@@ -54,8 +71,8 @@
 // unusable (a 401 such as AUTH_KEY_UNREGISTERED or SESSION_REVOKED, or
 // AUTH_KEY_DUPLICATED), that call fails open, the connection ends, the
 // session is forgotten and the next connection logs in again after the
-// backoff. It never logs message text, the bot token, the
-// API hash, access hashes or session data.
+// backoff. It never logs message text, the bot token, the API hash, access
+// hashes or session data.
 package messageverify
 
 import (
@@ -81,12 +98,16 @@ import (
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
-// DefaultBudget is how long one RemoveDeleted call may take in total,
-// waiting for the session and FLOOD_WAITs included.
+// DefaultBudget is how long one RemoveDeleted call may take in total:
+// waiting for the first connection after startup, for gotd to reconnect
+// after a network drop, and for FLOOD_WAITs included. A failing call can use
+// all of it; a deadline of the caller's ctx shortens it.
 const DefaultBudget = 30 * time.Second
 
-// ErrNotConnected means the MTProto session is not connected, so nothing
-// could be checked.
+// ErrNotConnected means the run loop held no MTProto connection, so nothing
+// could be checked. It is not the only error of an unavailable session: while
+// gotd reconnects a connection it holds, a call ends with
+// context.DeadlineExceeded or a dead connection error instead.
 var ErrNotConnected = errors.New("the mtproto session is not connected")
 
 // Verifier removes recorded messages that were deleted on Telegram.
@@ -101,6 +122,9 @@ type Verifier interface {
 	// the error is not nil: when checking fails it is the input unchanged,
 	// and when only the tombstoning fails the deleted messages are already
 	// left out. Callers log the error and go on.
+	//
+	// A call may block until DefaultBudget or the deadline of ctx, whichever
+	// comes first, also when it then fails; see the package documentation.
 	RemoveDeleted(ctx context.Context, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error)
 }
 

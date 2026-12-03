@@ -24,8 +24,11 @@ const (
 	healthyRunDuration = 5 * time.Minute
 	// initialConnectWait is how long RemoveDeleted waits for the first
 	// connection after startup, within its budget. Once the first connection
-	// is up, has failed or this much time has passed, calls stop waiting and
-	// fail open at once while the session is down.
+	// is up, has failed or this much time has passed, calls no longer wait
+	// for the run loop: while it holds no connection they fail open at once.
+	// That does not cover gotd's own reconnects of a connection the run loop
+	// holds, during which requests wait up to the budget; see the package
+	// documentation.
 	initialConnectWait = 20 * time.Second
 	stopTimeout        = 5 * time.Second
 	wipeTimeout        = 10 * time.Second
@@ -146,8 +149,10 @@ func (s *Service) publish(rpc rpcClient) {
 	}
 }
 
-// connection returns the connected session. Shortly after startup it waits
-// for the first connection until ctx is done; later it never waits.
+// connection returns the published session. Shortly after startup it waits
+// for the first connection until ctx is done; later it never waits. The
+// session it returns may be in the middle of a gotd reconnect, so requests
+// through it can still wait until ctx is done.
 func (s *Service) connection(ctx context.Context) (rpcClient, error) {
 	s.mu.RLock()
 	settled := s.settled
