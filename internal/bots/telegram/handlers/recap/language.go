@@ -2,10 +2,12 @@ package recap
 
 import (
 	"errors"
+	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"go.uber.org/zap"
 
+	"github.com/nekomeowww/insights-bot/internal/models/tgchats"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/bot/handlers/recap"
@@ -80,6 +82,200 @@ func (h *CommandHandler) handleLanguageCommand(c *tgbot.Context) (tgbot.Response
 	return c.NewMessageReplyTo(text, message.MessageID).WithReplyMarkup(markup).WithParseModeHTML(), nil
 }
 
+// uiLanguageStore stores the UI language of a group. *tgchats.Model
+// implements it; tests use a fake.
+type uiLanguageStore interface {
+	SetUILanguage(chatID int64, chatType telegram.ChatType, chatTitle string, lang string) error
+}
+
+var _ uiLanguageStore = (*tgchats.Model)(nil)
+
+// languageTap decides what a tap on a language button of the
+// /configure_recap menu or the /language panel does. Its dependencies are
+// interfaces, so tests run it without Telegram, Redis or the database.
+type languageTap struct {
+	checker  chatMemberChecker
+	store    uiLanguageStore
+	settings recapSettingsReader
+	assign   callbackDataAssigner
+}
+
+// panelEdit is the new text and keyboard of a panel.
+type panelEdit struct {
+	text   string
+	markup tgbotapi.InlineKeyboardMarkup
+}
+
+// languageTapOutcome is the answer to a tap on a language button and the
+// panel to show afterwards.
+type languageTapOutcome struct {
+	// answer is shown as a toast, or as an alert when alert is set. An
+	// empty answer only stops the loading indicator.
+	answer string
+	alert  bool
+	// edit, when not nil, replaces the text and keyboard of the panel.
+	edit *panelEdit
+}
+
+func languageTapToast(text string) languageTapOutcome {
+	return languageTapOutcome{answer: text}
+}
+
+func languageTapAlert(text string) languageTapOutcome {
+	return languageTapOutcome{answer: text, alert: true}
+}
+
+// panelShowsLanguage reports whether the panel in msg already shows
+// language: both panels end with the language row and the done button, so
+// their labels give away the marked language and the UI language.
+func panelShowsLanguage(c *tgbot.Context, msg *tgbotapi.Message, language string) bool {
+	if msg == nil || msg.ReplyMarkup == nil {
+		return false
+	}
+
+	rows := msg.ReplyMarkup.InlineKeyboard
+	if len(rows) < 2 {
+		return false
+	}
+
+	languageRow := rows[len(rows)-2]
+	doneRow := rows[len(rows)-1]
+
+	buttons := newLanguageButtons(language)
+	if len(languageRow) != len(buttons) {
+		return false
+	}
+
+	for index, button := range buttons {
+		if languageRow[index].Text != button.Label {
+			return false
+		}
+	}
+
+	return len(doneRow) == 1 && doneRow[0].Text == c.T("commands.groups.recap.commands.configureRecap.menu.done")
+}
+
+// isOpenedByAnonymousAdmin reports whether the panel in msg replies to a
+// command sent by an anonymous administrator, which every administrator may
+// then use.
+func (t languageTap) isOpenedByAnonymousAdmin(msg *tgbotapi.Message) bool {
+	return msg.ReplyToMessage != nil && t.checker.IsGroupAnonymousBot(msg.ReplyToMessage.From)
+}
+
+// render renders panel, the /language panel or the /configure_recap menu,
+// in the language of c.
+func (t languageTap) render(c *tgbot.Context, msg *tgbotapi.Message, panel string, fromID int64, statusLine string) (*panelEdit, error) {
+	var (
+		text   string
+		markup tgbotapi.InlineKeyboardMarkup
+		err    error
+	)
+
+	if panel == languagePanelStandalone {
+		text, markup, err = renderLanguagePanel(c, t.assign, msg.Chat.ID, fromID, statusLine)
+	} else {
+		text, markup, err = renderConfigureRecapMenu(c, t.settings, t.assign, msg.Chat.ID, msg.Chat.Title, fromID, statusLine)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &panelEdit{text: text, markup: markup}, nil
+}
+
+// decide handles a tap by from on a language button of the panel in msg,
+// whose action data is actionData.
+func (t languageTap) decide(c *tgbot.Context, msg *tgbotapi.Message, from *tgbotapi.User, actionData recap.ConfigureRecapLanguageActionData) languageTapOutcome {
+	chatID := msg.Chat.ID
+	chatType := telegram.ChatType(msg.Chat.Type)
+
+	// Check the permission before the same-actor check, so that members who
+	// are not administrators learn why nothing happens.
+	err := checkLanguagePermission(t.checker, chatID, chatType, from)
+	if err != nil {
+		switch {
+		case errors.Is(err, errAdministratorPermissionRequired):
+			return languageTapAlert(c.T("commands.groups.recap.commands.language.adminsOnly"))
+		case errors.Is(err, errGroupChatRequired):
+			return languageTapAlert(c.T("commands.groups.recap.commands.language.groupsOnly"))
+		default:
+			c.Logger.Error("failed to check language permission", zap.Error(err), zap.Int64("chat_id", chatID))
+			return languageTapAlert(c.T("commands.groups.recap.commands.language.checkFailed"))
+		}
+	}
+
+	if actionData.ChatID != chatID {
+		c.Logger.Debug("language callback query is not from the same chat",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("action_data_chat_id", actionData.ChatID),
+		)
+
+		return languageTapOutcome{}
+	}
+	// A panel belongs to the administrator who opened it, unless an
+	// anonymous administrator did.
+	if actionData.FromID != from.ID && !t.isOpenedByAnonymousAdmin(msg) {
+		return languageTapToast(c.T("commands.groups.recap.commands.language.notYourPanel"))
+	}
+	if !i18n.IsSupportedUILanguage(actionData.Language) {
+		return languageTapAlert(c.T("system.errors.invalidCallbackAction"))
+	}
+
+	languageName := i18n.UILanguageNativeName(actionData.Language)
+
+	if c.LanguageForChat(chatID) == actionData.Language {
+		unchanged := languageTapToast(c.T("commands.groups.recap.commands.language.unchanged", i18n.M{"Language": languageName}))
+		// The panel may still show another language, for example after the
+		// language was changed from another panel; it then catches up.
+		if panelShowsLanguage(c, msg, actionData.Language) {
+			return unchanged
+		}
+
+		edit, err := t.render(c, msg, actionData.Panel, from.ID, "")
+		if err != nil {
+			c.Logger.Error("failed to render stale language panel", zap.Error(err), zap.Int64("chat_id", chatID))
+			return unchanged
+		}
+
+		unchanged.edit = edit
+
+		return unchanged
+	}
+
+	err = t.store.SetUILanguage(chatID, chatType, msg.Chat.Title, actionData.Language)
+	if err != nil {
+		c.Logger.Error("failed to set UI language", zap.Error(err), zap.Int64("chat_id", chatID), zap.String("language", actionData.Language))
+		return languageTapAlert(c.T("commands.groups.recap.commands.language.saveFailed"))
+	}
+
+	// Everything below renders in the new language.
+	c.InvalidateLanguage(chatID)
+
+	changed := languageTapToast(c.T("commands.groups.recap.commands.language.toast", i18n.M{"Language": languageName}))
+	statusLine := c.T("commands.groups.recap.commands.language.changed", i18n.M{"Language": languageName})
+
+	edit, err := t.render(c, msg, actionData.Panel, from.ID, statusLine)
+	if err != nil {
+		c.Logger.Error("failed to render panel after changing UI language", zap.Error(err), zap.Int64("chat_id", chatID))
+		return changed
+	}
+
+	changed.edit = edit
+
+	return changed
+}
+
+// isMessageNotModifiedErr reports whether Telegram refused an edit because
+// the message already has that content.
+func isMessageNotModifiedErr(err error) bool {
+	var apiErr *tgbotapi.Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+
+	return strings.Contains(apiErr.Message, "message is not modified")
+}
+
 // handleCallbackQueryLanguage stores the UI language picked in the
 // /configure_recap menu or the /language panel, then re-renders that panel
 // in the new language.
@@ -88,82 +284,43 @@ func (h *CallbackQueryHandler) handleCallbackQueryLanguage(c *tgbot.Context) (tg
 	defer answer.send()
 
 	msg := c.Update.CallbackQuery.Message
-	from := c.Update.CallbackQuery.From
-	chatID := msg.Chat.ID
-	chatType := telegram.ChatType(msg.Chat.Type)
 
 	var actionData recap.ConfigureRecapLanguageActionData
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		h.logger.Error("failed to bind language callback query data", zap.Error(err), zap.Int64("chat_id", chatID))
+		h.logger.Error("failed to bind language callback query data", zap.Error(err), zap.Int64("chat_id", msg.Chat.ID))
 		answer.alert(c.T("system.errors.invalidCallbackAction"))
 
 		return nil, nil
 	}
 
-	// Check the permission before the same-actor check, so that members who
-	// are not administrators learn why nothing happens.
-	err = checkLanguagePermission(c.Bot, chatID, chatType, from)
-	if err != nil {
-		switch {
-		case errors.Is(err, errAdministratorPermissionRequired):
-			answer.alert(c.T("commands.groups.recap.commands.language.adminsOnly"))
-		case errors.Is(err, errGroupChatRequired):
-			answer.alert(c.T("commands.groups.recap.commands.language.groupsOnly"))
-		default:
-			h.logger.Error("failed to check language permission", zap.Error(err), zap.Int64("chat_id", chatID))
-			answer.alert(c.T("commands.groups.recap.commands.language.checkFailed"))
-		}
-
-		return nil, nil
+	tap := languageTap{
+		checker:  c.Bot,
+		store:    h.tgchats,
+		settings: h.tgchats,
+		assign:   c.Bot.AssignOneCallbackQueryData,
 	}
 
-	if shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, from.ID) {
-		return nil, nil
-	}
-	if !i18n.IsSupportedUILanguage(actionData.Language) {
-		answer.alert(c.T("system.errors.invalidCallbackAction"))
-		return nil, nil
-	}
-
-	languageName := i18n.UILanguageNativeName(actionData.Language)
-
-	// Editing a message to the same content fails, so an unchanged choice
-	// only gets a toast.
-	if c.LanguageForChat(chatID) == actionData.Language {
-		answer.toast(c.T("commands.groups.recap.commands.language.unchanged", i18n.M{"Language": languageName}))
-		return nil, nil
-	}
-
-	err = h.tgchats.SetUILanguage(chatID, chatType, msg.Chat.Title, actionData.Language)
-	if err != nil {
-		h.logger.Error("failed to set UI language", zap.Error(err), zap.Int64("chat_id", chatID), zap.String("language", actionData.Language))
-		answer.alert(c.T("commands.groups.recap.commands.language.saveFailed"))
-
-		return nil, nil
-	}
-
-	// Everything below renders in the new language.
-	c.InvalidateLanguage(chatID)
-	answer.toast(c.T("commands.groups.recap.commands.language.toast", i18n.M{"Language": languageName}))
-
-	statusLine := c.T("commands.groups.recap.commands.language.changed", i18n.M{"Language": languageName})
-
-	var (
-		text   string
-		markup tgbotapi.InlineKeyboardMarkup
-	)
-
-	if actionData.Panel == languagePanelStandalone {
-		text, markup, err = renderLanguagePanel(c, c.Bot.AssignOneCallbackQueryData, chatID, from.ID, statusLine)
+	outcome := tap.decide(c, msg, c.Update.CallbackQuery.From, actionData)
+	if outcome.alert {
+		answer.alert(outcome.answer)
 	} else {
-		text, markup, err = renderConfigureRecapMenu(c, h.tgchats, chatID, msg.Chat.Title, from.ID, statusLine)
+		answer.toast(outcome.answer)
 	}
-	if err != nil {
-		h.logger.Error("failed to render panel after changing UI language", zap.Error(err), zap.Int64("chat_id", chatID))
+	if outcome.edit == nil {
 		return nil, nil
 	}
 
-	return c.NewEditMessageTextAndReplyMarkup(msg.MessageID, text, markup).WithParseModeHTML(), nil
+	// The edit is sent here rather than returned, so that a panel another
+	// tap already brought up to date does not log an error.
+	config := tgbotapi.NewEditMessageTextAndMarkup(msg.Chat.ID, msg.MessageID, outcome.edit.text, outcome.edit.markup)
+	config.ParseMode = tgbotapi.ModeHTML
+
+	_, err = c.Bot.Request(config)
+	if err != nil && !isMessageNotModifiedErr(err) {
+		h.logger.Error("failed to edit language panel", zap.Error(err), zap.Int64("chat_id", msg.Chat.ID))
+	}
+
+	return nil, nil
 }

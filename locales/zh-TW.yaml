@@ -116,6 +116,7 @@ commands:
           changed: Bot 語言已切換為 {{ .Language }}。
           toast: 已切換為 {{ .Language }}
           unchanged: 目前已經是 {{ .Language }}
+          notYourPanel: 這是其他管理員開啟的面板，請傳送 /language 開啟你自己的面板。
           adminsOnly: 只有群組管理員可以切換語言。
           checkFailed: 暫時無法確認你的管理員身分，請稍後再試。
           saveFailed: 語言切換失敗，請稍後再試。

@@ -158,7 +158,7 @@ func (h *CallbackQueryHandler) configureRefusal(c *tgbot.Context, msg *tgbotapi.
 // editConfigureMenu re-renders the /configure_recap menu in msg with the
 // current settings and statusLine under the instruction.
 func (h *CallbackQueryHandler) editConfigureMenu(c *tgbot.Context, msg *tgbotapi.Message, fromID int64, statusLine string) (tgbot.Response, error) {
-	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, msg.Chat.ID, msg.Chat.Title, fromID, statusLine)
+	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, c.Bot.AssignOneCallbackQueryData, msg.Chat.ID, msg.Chat.Title, fromID, statusLine)
 	if err != nil {
 		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.unavailable")
 	}

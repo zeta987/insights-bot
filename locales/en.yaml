@@ -116,6 +116,7 @@ commands:
           changed: Bot language changed to {{ .Language }}.
           toast: Language set to {{ .Language }}
           unchanged: "{{ .Language }} is already selected"
+          notYourPanel: This panel belongs to another admin. Send /language to open your own.
           adminsOnly: Only group admins can change the language.
           checkFailed: Couldn't verify your admin status. Please try again later.
           saveFailed: Failed to change the language. Please try again later.
