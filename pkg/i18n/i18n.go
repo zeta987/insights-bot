@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -65,14 +66,10 @@ func NewI18n(options ...NewI18nOption) (*I18n, error) {
 			continue
 		}
 
-		localeFilePath := filepath.Join(opts.localesDir, v.Name())
-
-		file, err := bundle.LoadMessageFile(localeFilePath)
-		if err != nil {
-			return nil, err
-		}
-
-		err = bundle.AddMessages(language.SimplifiedChinese, file.Messages...)
+		// Each file registers its messages under the language tag taken from
+		// its name (en.yaml, zh-TW.yaml, zh-CN.yaml), so locales never
+		// overwrite each other.
+		_, err := bundle.LoadMessageFile(filepath.Join(opts.localesDir, v.Name()))
 		if err != nil {
 			return nil, err
 		}
@@ -123,6 +120,20 @@ func (i *I18n) t(lang language.Tag, key string, args ...any) string {
 
 	str, err := localizer.Localize(config)
 	if err != nil {
+		// go-i18n falls back to the default language (English) when the
+		// matched language lacks the key, and reports that through
+		// MessageNotFoundErr together with the fallback text.
+		var notFoundErr *i18n.MessageNotFoundErr
+		if errors.As(err, &notFoundErr) && str != "" {
+			i.logger.Warn("message not found in matched language, fallback to default language",
+				zap.String("lang", lang.String()),
+				zap.String("key", key),
+				zap.Error(err),
+			)
+
+			return str
+		}
+
 		i.logger.Error("failed to localize message",
 			zap.String("lang", lang.String()),
 			zap.String("key", key),

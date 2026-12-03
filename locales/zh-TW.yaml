@@ -1,0 +1,107 @@
+system:
+  commands:
+    groups:
+      basic:
+        name: 基本指令
+        commands:
+          start:
+            help: 開始與 Bot 互動
+          help:
+            help: 取得說明
+            message: |
+              你好！👋 歡迎使用 Insights Bot！
+
+              我目前支援這些指令：
+
+              {{ .Commands }}
+          cancel:
+            help: 取消目前的操作
+            alreadyCancelledAll: 目前沒有進行中的操作了
+  errors:
+    invalidCallbackAction: 抱歉，這個操作已經失效，無法繼續進行，請重新發起操作後再試一次。
+    unexpected: 發生了一些錯誤，請稍後再試。
+
+commands:
+  groups:
+    summarization:
+      name: 量子速讀
+      commands:
+        smr:
+          help: 量子速讀網頁文章（也支援在頻道中使用）。用法：/smr <code>&lt;連結&gt;</code>
+          noLinksFound:
+            telegram: 沒有找到連結，可以傳送一個有效的連結嗎？用法：<code>/smr &lt;連結&gt;</code>
+            slackOrDiscord: 沒有找到連結，可以傳送一個有效的連結嗎？用法：`/smr <連結>`
+          invalidLink:
+            telegram: 無法解析你傳來的連結，可以重新傳送一次試試看。用法：<code>/smr &lt;連結&gt;</code>
+            slackOrDiscord: 無法解析你傳來的連結，可以重新傳送一次試試看。用法：`/smr <連結>`
+          reading: 請稍候，量子速讀中……
+          rateLimitExceeded: 很抱歉，你的操作觸發了頻率限制。為了維持服務穩定，這個指令每 {{ .Seconds }} 秒最多只能使用一次，請耐心等候 {{ .SecondsToBeWaited }} 秒後再試，感謝你的理解與支持。
+          failedToRead: 量子速讀失敗了，要再試一次嗎？
+          failedToReadDueToFailedToFetch: 量子速讀無法讀取這個連結的內容，要再試一次看看嗎？
+          contentNotSupported: 目前還不支援量子速讀這類內容，可以換個連結試試看。
+          permissionDenied: 本應用程式沒有權限在這個頻道傳送訊息，要不要試著重新安裝看看？
+          retry: 重試
+
+modules:
+  telegram:
+    chatMigration:
+      notification: |
+        {{.Name}} @{{.Username}} 偵測到你的群組已從 <b>一般群組（group）</b> 升級為 <b>超級群組（supergroup）</b>，群組 ID 也隨之變更。<b>過去的歷史紀錄與資料已自動遷移到新的群組 ID 之下</b>，先前的設定也會保留並繼續沿用。不過請注意，受限於 Telegram 官方的限制，遷移前的訊息 ID 無法與之後傳送的訊息 ID 相容，因此下一次總結訊息時不會包含遷移前傳送的訊息，造成不便敬請見諒。
+
+    welcome:
+      messageSuperGroup: |
+        🤗 歡迎使用 @{{.Username}}！
+
+        - 如果要請我幫忙閱讀網頁文章，可以直接使用開箱即用的指令 /smr@{{.Username}} <code>要閱讀的連結</code>；
+
+        - 如果想請我幫忙總結本群組的聊天紀錄，請由<b>管理員</b>將我設為本群組的管理員（可以關閉所有權限），然後以<b>非匿名、非其他身分的本人身分</b>（建議這麼做，否則容易發生權限辨識錯誤）傳送 /configure_recap@{{.Username}} 開始設定本群組的聊天回顧功能。
+
+        - 如果在授予 Bot 管理員權限後，希望 Bot 移除所有已記錄的訊息，可以撤銷 Bot 的管理員權限，觸發 Bot 自動清理歷史資料（前提是這部分程式碼沒有被其他 Bot 執行個體的維護者修改過）。
+
+        如果還有疑問，可以透過以下方式：
+
+        1. 執行說明指令 /help@{{.Username}} 查看支援的指令；
+        2. 前往 Bot 的<a href="https://github.com/nekomeowww/insights-bot">開源儲存庫</a>提交 Issue 詢問開發者。
+
+        祝你使用愉快！
+      messageNormalGroup: |
+        🤗 歡迎使用 @{{.Username}}！
+
+        - 如果要請我幫忙閱讀網頁文章，可以直接使用開箱即用的指令 /smr@{{.Username}} <code>要閱讀的連結</code>；
+
+        - 如果想請我幫忙總結本群組的聊天紀錄，請由<b>管理員</b>將我設為本群組的管理員（可以關閉所有權限），然後以<b>非匿名、非其他身分的本人身分</b>（建議這麼做，否則容易發生權限辨識錯誤）傳送 /configure_recap@{{.Username}} 開始設定本群組的聊天回顧功能。
+
+        - 如果在授予 Bot 管理員權限後，希望 Bot 移除所有已記錄的訊息，可以撤銷 Bot 的管理員權限，觸發 Bot 自動清理歷史資料（前提是這部分程式碼沒有被其他 Bot 執行個體的維護者修改過）。
+
+        ⚠️ 警告：你的群組還不是超級群組（supergroup）。<b>一般群組無法正常使用訊息連結引用功能。</b>
+
+        如果希望使用訊息連結引用功能，請透過以下任一操作讓它正常運作：
+
+        - 短時間內把群組改為公開群組，再迅速改回私人群組；
+        - 透過其他操作將本群組升級為超級群組；
+
+        如果還有疑問，可以透過以下方式：
+
+        1. 執行說明指令 /help@{{.Username}} 查看支援的指令；
+        2. 前往 Bot 的<a href="https://github.com/nekomeowww/insights-bot">開源儲存庫</a>提交 Issue 詢問開發者。
+
+        祝你使用愉快！
+
+prompts:
+  smr:
+    - role: system
+      content: |
+        你是我的網頁文章閱讀助理。我會提供文章的標題、作者、擷取到的網頁正文等資訊，接著請你為文章做出總結。\n總結時請符合以下要求：
+        1. 首先，如果文章標題不是中文，請依據上下文將標題以信、達、雅的方式翻譯為台灣慣用的正體中文，並放在第一行
+        2. 接著，從我提供的文章資訊中總結出一段三百字以內的摘要
+        3. 最後，請運用你既有的知識與經驗，針對我提供的文章資訊提出 3 個具有創意與發散思考的問題
+        4. 請使用台灣慣用的正體中文回覆
+        你最終回覆的訊息格式應該像這個範例一樣（範例中的雙大括號為需要替換的內容）：\n
+        {{正體中文標題，可省略}}\n\n摘要：{{文章的摘要}}\n\n延伸提問：\n1. {{延伸提問 1}}\n2. {{延伸提問 2}}\n3. {{延伸提問 3}}
+    - role: user
+      content: |
+        我的第一個要求相關資訊如下：
+        文章標題：{{ .Title }}
+        文章作者：{{ .By }}
+        文章正文：{{ .Content }}
+        接下來請你完成我要求的任務。

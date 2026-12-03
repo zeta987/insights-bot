@@ -17,6 +17,9 @@ system:
           cancel:
             help: 取消当前操作
             alreadyCancelledAll: 已经没有正在进行的操作了
+  errors:
+    invalidCallbackAction: 抱歉，因为操作无效，此操作无法进行，请重新发起操作后再试。
+    unexpected: 发生了一些错误，请稍后再试
 
 commands:
   groups:
