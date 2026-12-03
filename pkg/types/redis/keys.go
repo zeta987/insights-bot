@@ -59,6 +59,19 @@ const (
 	CallbackQueryData2 Key = "callback_query/button_data/%s/%s"
 )
 
+// MTProto keys. The session holds the auth key of the bot account; treat it
+// like the bot token. Access hashes are secrets of the bot account too.
+
+const (
+	// MTProtoBotSession1 is the key for the MTProto session of the bot account.
+	// params: bot id
+	MTProtoBotSession1 Key = "mtproto/bot/%d/session"
+
+	// MTProtoBotChannelAccessHashes1 is the key for the access hash of every supergroup the bot account checked messages in.
+	// params: bot id
+	MTProtoBotChannelAccessHashes1 Key = "mtproto/bot/%d/channel_access_hashes" // Hash
+)
+
 // Rate limits.
 
 const (

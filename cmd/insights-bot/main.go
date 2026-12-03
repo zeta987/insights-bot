@@ -18,6 +18,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/services"
 	"github.com/nekomeowww/insights-bot/internal/services/autorecap"
 	"github.com/nekomeowww/insights-bot/internal/services/health"
+	"github.com/nekomeowww/insights-bot/internal/services/messageverify"
 	"github.com/nekomeowww/insights-bot/internal/services/pprof"
 	"github.com/nekomeowww/insights-bot/internal/services/smr"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty"
@@ -47,6 +48,7 @@ func main() {
 		fx.Invoke(telegram.Run()),
 		fx.Invoke(discord.Run()),
 		fx.Invoke(smr.Run()),
+		fx.Invoke(messageverify.Run()),
 		fx.Invoke(func(config *configs.Config) {
 			openai.SetSarcasticCondensedSystemPrompt(config.SarcasticCondensedSystemPrompt)
 			openai.SetSarcasticCondensedUserPrompt(config.SarcasticCondensedUserPrompt)

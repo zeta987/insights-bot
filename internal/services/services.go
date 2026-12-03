@@ -3,6 +3,7 @@ package services
 import (
 	"github.com/nekomeowww/insights-bot/internal/services/autorecap"
 	"github.com/nekomeowww/insights-bot/internal/services/health"
+	"github.com/nekomeowww/insights-bot/internal/services/messageverify"
 	"github.com/nekomeowww/insights-bot/internal/services/pprof"
 	"github.com/nekomeowww/insights-bot/internal/services/smr"
 	"go.uber.org/fx"
@@ -14,5 +15,6 @@ func NewModules() fx.Option {
 		fx.Provide(pprof.NewPprof()),
 		fx.Provide(autorecap.NewAutoRecapService()),
 		fx.Options(smr.NewModules()),
+		fx.Options(messageverify.NewModules()),
 	)
 }
