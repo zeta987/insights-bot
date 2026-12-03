@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,33 +96,7 @@ func (m *Model) SaveOneTelegramPrivateForwardedReplayChatHistory(message *tgbota
 		return nil
 	}
 
-	chatActorFullname := tgbot.FullNameFromFirstAndLastName(message.From.FirstName, message.From.LastName)
-
-	telegramChatHistory := telegramPrivateForwardedReplayChatHistory{
-		ChatID:           message.Chat.ID,
-		ChatType:         message.Chat.Type,
-		ChatTitle:        chatActorFullname,
-		MessageID:        message.MessageID,
-		ActorUsername:    message.From.UserName,
-		ActorDisplayName: chatActorFullname,
-		ChattedAt:        time.Unix(int64(message.Date), 0).UnixMilli(),
-	}
-
-	if message.ForwardFrom != nil {
-		telegramChatHistory.ActorID = message.ForwardFrom.ID
-		telegramChatHistory.ActorUsername = message.ForwardFrom.UserName
-		telegramChatHistory.ActorDisplayName = tgbot.FullNameFromFirstAndLastName(message.ForwardFrom.FirstName, message.ForwardFrom.LastName)
-	}
-	if message.ForwardFrom == nil && message.ForwardSenderName != "" {
-		telegramChatHistory.ActorID = 0
-		telegramChatHistory.ActorUsername = message.ForwardSenderName
-		telegramChatHistory.ActorDisplayName = message.ForwardSenderName
-	}
-	if message.ForwardFromChat != nil {
-		telegramChatHistory.Text = fmt.Sprintf("[forwarded from %s]: %s", message.ForwardFromChat.Title, text)
-	} else {
-		telegramChatHistory.Text = text
-	}
+	telegramChatHistory := newPrivateForwardedReplayChatHistory(message, text)
 
 	zaddCmd := m.redis.B().
 		Zadd().
@@ -165,6 +140,114 @@ func (m *Model) SaveOneTelegramPrivateForwardedReplayChatHistory(message *tgbota
 		zap.Int("message_id", telegramChatHistory.MessageID),
 		zap.String("text", strings.ReplaceAll(telegramChatHistory.Text, "\n", " ")),
 	)
+
+	return nil
+}
+
+// newPrivateForwardedReplayChatHistory is the copy of message, whose recorded
+// text is text, that a /recap_forwarded batch keeps.
+func newPrivateForwardedReplayChatHistory(message *tgbotapi.Message, text string) telegramPrivateForwardedReplayChatHistory {
+	chatActorFullname := tgbot.FullNameFromFirstAndLastName(message.From.FirstName, message.From.LastName)
+
+	telegramChatHistory := telegramPrivateForwardedReplayChatHistory{
+		ChatID:           message.Chat.ID,
+		ChatType:         message.Chat.Type,
+		ChatTitle:        chatActorFullname,
+		MessageID:        message.MessageID,
+		ActorUsername:    message.From.UserName,
+		ActorDisplayName: chatActorFullname,
+		ChattedAt:        time.Unix(int64(message.Date), 0).UnixMilli(),
+	}
+
+	if message.ForwardFrom != nil {
+		telegramChatHistory.ActorID = message.ForwardFrom.ID
+		telegramChatHistory.ActorUsername = message.ForwardFrom.UserName
+		telegramChatHistory.ActorDisplayName = tgbot.FullNameFromFirstAndLastName(message.ForwardFrom.FirstName, message.ForwardFrom.LastName)
+	}
+	if message.ForwardFrom == nil && message.ForwardSenderName != "" {
+		telegramChatHistory.ActorID = 0
+		telegramChatHistory.ActorUsername = message.ForwardSenderName
+		telegramChatHistory.ActorDisplayName = message.ForwardSenderName
+	}
+	if message.ForwardFromChat != nil {
+		telegramChatHistory.Text = fmt.Sprintf("[forwarded from %s]: %s", message.ForwardFromChat.Title, text)
+	} else {
+		telegramChatHistory.Text = text
+	}
+
+	return telegramChatHistory
+}
+
+// replacePrivateForwardedReplayScript swaps the copy of one message in a
+// /recap_forwarded batch in one step, so a concurrent save or edit never
+// leaves two versions behind. Members are matched on their decoded
+// message_id, and the replacement is encoded by the caller, because cjson
+// would round the large chat IDs if it encoded members again. Removing the
+// last member deletes the key, so the TTL is put back after the swap.
+//
+// KEYS[1]: the batch.
+// ARGV[1]: the message ID.
+// ARGV[2]: the replacement member, or "" to remove the message.
+var replacePrivateForwardedReplayScript = rueidis.NewLuaScript(`
+local ttl = redis.call('PTTL', KEYS[1])
+local members = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
+local messageID = tonumber(ARGV[1])
+local score = nil
+
+for i = 1, #members, 2 do
+	local ok, decoded = pcall(cjson.decode, members[i])
+	if ok and type(decoded) == 'table' and decoded.message_id == messageID then
+		score = score or members[i + 1]
+		redis.call('ZREM', KEYS[1], members[i])
+	end
+end
+
+if score == nil then
+	return 0
+end
+
+if ARGV[2] ~= '' then
+	redis.call('ZADD', KEYS[1], score, ARGV[2])
+	if ttl > 0 then
+		redis.call('PEXPIRE', KEYS[1], ttl)
+	end
+end
+
+return 1
+`)
+
+// syncPrivateForwardedReplayEdit applies an edit of a private message to the
+// /recap_forwarded batch of its sender, which keeps its own copy of every
+// message sent while the session is on: the copy gets text, or is removed
+// when text is empty. Messages of other chats and messages the batch does not
+// hold are left alone, and no batch is ever created.
+func (m *Model) syncPrivateForwardedReplayEdit(message *tgbotapi.Message, text string) error {
+	if m.redis == nil || message.From == nil || message.Chat == nil || !message.Chat.IsPrivate() {
+		return nil
+	}
+
+	replacement := ""
+	if text != "" {
+		replacement = string(lo.Must(json.Marshal(newPrivateForwardedReplayChatHistory(message, text))))
+	}
+
+	replaced, err := replacePrivateForwardedReplayScript.Exec(
+		context.Background(),
+		m.redis.Client,
+		[]string{redis.RecapReplayFromPrivateMessageBatch1.Format(message.From.ID)},
+		[]string{strconv.Itoa(message.MessageID), replacement},
+	).AsInt64()
+	if err != nil {
+		return err
+	}
+
+	if replaced > 0 {
+		m.logger.Debug("synced an edit to the private forwarded replay batch",
+			zap.Int64("user_id", message.From.ID),
+			zap.Int("message_id", message.MessageID),
+			zap.Bool("removed", replacement == ""),
+		)
+	}
 
 	return nil
 }

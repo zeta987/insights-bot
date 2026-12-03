@@ -302,7 +302,8 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 // message had before the edit must never reach a recap: the stored text is
 // replaced at once, the rows are marked edited so earlier recaps of them are
 // not reused, and an edit that leaves nothing to record turns the message
-// into a tombstone.
+// into a tombstone. The /recap_forwarded batch of a private chat keeps its
+// own copy, which is replaced or removed the same way.
 func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if message == nil || message.Chat == nil {
 		return nil
@@ -316,11 +317,11 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if err != nil {
 		// The earlier text must not outlive the edit, even when the new one
 		// cannot be recorded.
-		if tombstoneErr := m.TombstoneTelegramChatHistories(chatID, []int64{messageID}); tombstoneErr != nil {
-			return errors.Join(err, tombstoneErr)
-		}
-
-		return err
+		return errors.Join(
+			err,
+			m.syncPrivateForwardedReplayEdit(message, ""),
+			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+		)
 	}
 	if replyText == "" {
 		m.logger.Debug("edited message has nothing to record, tombstoning it",
@@ -328,9 +329,13 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 			zap.Int64("message_id", messageID),
 		)
 
-		return m.TombstoneTelegramChatHistories(chatID, []int64{messageID})
+		return errors.Join(
+			m.syncPrivateForwardedReplayEdit(message, ""),
+			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+		)
 	}
 
+	batchErr := m.syncPrivateForwardedReplayEdit(message, replyText)
 	text := forwardPrefixed(message, replyText)
 
 	unlock := m.lockHistoryWrites()
@@ -342,7 +347,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	unlock()
 
 	if err != nil {
-		return err
+		return errors.Join(err, batchErr)
 	}
 
 	m.logger.Debug("updated one message",
@@ -355,7 +360,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 		m.media.enqueue(message)
 	}
 
-	return nil
+	return batchErr
 }
 
 // writeHistoryText stores the enriched text of a message. Enrichment is not
