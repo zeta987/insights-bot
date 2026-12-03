@@ -64,7 +64,7 @@ func (b *Listeners) smrCmd(event *events.ApplicationCommandInteractionCreate, da
 		if smr.IsUrlCheckError(err) {
 			err = event.CreateMessage(
 				discord.NewMessageCreateBuilder().
-					SetContent(smr.FormatUrlCheckError(err, bot.FromPlatformDiscord, lang, nil)).
+					SetContent(smr.FormatUrlCheckError(err, bot.FromPlatformDiscord, lang, b.i18n)).
 					Build(),
 			)
 			if err != nil {

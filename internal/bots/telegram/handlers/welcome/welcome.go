@@ -139,6 +139,12 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 	chatType := telegram.ChatType(c.Update.MyChatMember.Chat.Type)
 	chatTitle := c.Update.MyChatMember.Chat.Title
 
+	// The welcome is for groups only: unblocking the bot in a private chat
+	// also reports the member status, and must not receive it.
+	if !isGroupChat(chatType) {
+		return
+	}
+
 	hasJoinedBefore, err := h.tgchats.HasJoinedGroupsBefore(chatID, chatTitle)
 	if err != nil {
 		h.logger.Error("failed to check if bot has joined groups before",
@@ -184,6 +190,10 @@ func (h *Handlers) handleBotJoinChat(c *tgbot.Context) {
 	msg.ParseMode = tgbotapi.ModeHTML
 
 	c.Bot.MaySend(msg)
+}
+
+func isGroupChat(chatType telegram.ChatType) bool {
+	return chatType == telegram.ChatTypeGroup || chatType == telegram.ChatTypeSuperGroup
 }
 
 // welcomeMessageKey picks the supergroup welcome for supergroups and the
