@@ -2,6 +2,7 @@ package chathistories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent"
 	"github.com/nekomeowww/insights-bot/ent/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
+	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
 func newEditTestMessage(chatID int64, messageID int, text string) *tgbotapi.Message {
@@ -376,6 +378,15 @@ func TestSummarizeChatHistoriesReusingRecapsSkipsRecapsOfEditedMessages(t *testi
 	assert.Equal(t, 9, result.Reuse.SummarizedMessages)
 }
 
+func candidateIDs(t *testing.T, f *reuseTestFixture) []string {
+	t.Helper()
+
+	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories)
+	require.NoError(t, err)
+
+	return lo.Map(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) string { return candidate.ID.String() })
+}
+
 func TestFindReusableRecapCandidatesKeepsRecapsWrittenAfterAnEdit(t *testing.T) {
 	f := newReuseTestFixture(t)
 	f.storeHistories()
@@ -384,13 +395,66 @@ func TestFindReusableRecapCandidatesKeepsRecapsWrittenAfterAnEdit(t *testing.T) 
 	editedAt := time.UnixMilli(storedHistory(t, f.chatID, 103).UpdatedAt)
 
 	f.saveRecap(101, 105, "## 編輯前", writtenAt(editedAt.Add(-time.Millisecond)))
-	after := f.saveRecap(101, 105, "## 編輯後", writtenAt(editedAt))
+	// A recap read in the millisecond of the edit may not have seen it.
+	f.saveRecap(101, 105, "## 同一毫秒", writtenAt(editedAt))
+	after := f.saveRecap(101, 105, "## 編輯後", writtenAt(editedAt.Add(time.Millisecond)))
 
 	f.reloadHistories()
 
-	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories)
+	assert.Equal(t, []string{after.ID.String()}, candidateIDs(t, f))
+}
+
+func TestRecapOfMessagesEditedWhileItIsGeneratedIsNotReused(t *testing.T) {
+	f := newReuseTestFixture(t)
+	f.storeHistories()
+	f.reloadHistories()
+
+	// The histories were read before the edit, so the recap carries the
+	// earlier text of message 103.
+	f.openAI.SummarizeChatHistoriesStub = func(_ context.Context, prompt string, _ string) (*goopenai.ChatCompletionResponse, error) {
+		assert.Contains(t, prompt, "message 103")
+		f.edit(103, "rewritten")
+
+		return completion("## 話題\n\n- 結論 {{tg-ref:3}}"), nil
+	}
+
+	logID, _, _, err := f.model.SummarizeChatHistories(f.chatID, telegram.ChatTypeSuperGroup, f.histories)
 	require.NoError(t, err)
-	assert.Equal(t, []string{after.ID.String()}, lo.Map(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) string {
-		return candidate.ID.String()
-	}))
+
+	saved := f.savedRecap(logID)
+	assert.Less(t, saved.CreatedAt, storedHistory(t, f.chatID, 103).UpdatedAt, "a recap is stamped with the time its histories were read")
+
+	f.reloadHistories()
+	assert.Empty(t, candidateIDs(t, f))
+}
+
+func TestRecapAfterAFailedMergeIsStampedWithTheReadTime(t *testing.T) {
+	f := newReuseTestFixture(t)
+	f.storeHistories()
+	f.reloadHistories()
+
+	earlier := f.saveRecap(101, 110, "## 舊話題\n\n- 舊結論", nil)
+
+	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論"), nil)
+
+	// The edit lands during the first merge attempt; the retry delay then
+	// passes before the fallback summarizes every message.
+	f.openAI.MergeChatHistoriesRecapsStub = func(context.Context, []string, string) (*goopenai.ChatCompletionResponse, error) {
+		if f.openAI.MergeChatHistoriesRecapsCallCount() == 1 {
+			f.edit(112, "rewritten")
+		}
+
+		return nil, errors.New("gateway timeout")
+	}
+
+	result := f.summarize()
+	require.Nil(t, result.Reuse)
+	require.Equal(t, recapMergeAttempts, f.openAI.MergeChatHistoriesRecapsCallCount())
+
+	saved := f.savedRecap(result.LogID)
+	assert.Less(t, saved.CreatedAt, storedHistory(t, f.chatID, 112).UpdatedAt)
+
+	// The earlier recap does not cover message 112, so it stays reusable.
+	f.reloadHistories()
+	assert.Equal(t, []string{earlier.ID.String()}, candidateIDs(t, f))
 }

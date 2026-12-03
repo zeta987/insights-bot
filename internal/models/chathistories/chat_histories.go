@@ -512,7 +512,29 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 	return strings.Join(lines, "\n"), nextVirtualID
 }
 
+// recapSnapshotMargin covers the gap between the updated_at an edit or a
+// removal stamps and the commit of its transaction: histories read in that
+// gap still carry the earlier text.
+const recapSnapshotMargin = time.Second
+
+// recapSnapshotAt returns the created_at of a recap of histories read just
+// now. A recap is reused only while none of its messages has updated_at at or
+// after its created_at, so stamping the time the histories were read, instead
+// of the time the recap was saved, keeps edits made while the recap was
+// generated from leaving pre-edit text reusable.
+func recapSnapshotAt() int64 {
+	return time.Now().Add(-recapSnapshotMargin).UnixMilli()
+}
+
+// SummarizeChatHistories summarizes histories and saves the recap. Callers
+// read histories right before calling, with no network call in between.
 func (m *Model) SummarizeChatHistories(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	return m.summarizeChatHistoriesAt(recapSnapshotAt(), chatID, chatType, histories)
+}
+
+// summarizeChatHistoriesAt is SummarizeChatHistories for histories whose
+// snapshot time was taken by the caller; see recapSnapshotAt.
+func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
 	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories)
 	if err != nil {
@@ -544,6 +566,7 @@ func (m *Model) SummarizeChatHistories(chatID int64, chatType telegram.ChatType,
 		SetModelName(modelName).
 		SetFirstMessageID(firstMessageID).
 		SetLastMessageID(lastMessageID).
+		SetCreatedAt(snapshotAt).
 		Save(context.Background())
 	if err != nil {
 		return uuid.Nil, make([]string, 0), recapTrace, err
