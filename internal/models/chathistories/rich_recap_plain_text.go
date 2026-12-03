@@ -8,13 +8,14 @@ import (
 )
 
 var (
-	richMarkdownDetailsOpenPattern = regexp.MustCompile(`(?i)<details>\s*<summary>([^<]*)</summary>\s*`)
-	richMarkdownURLLinkPattern     = regexp.MustCompile(`\[([^\]\r\n]+)\]\((https?://[^)\s]+)\)`)
-	richMarkdownUserLinkPattern    = regexp.MustCompile(`\[((?:\\.|[^\]\r\n])*)\]\(tg://user\?id=\d+\)`)
-	richMarkdownHeadingPattern     = regexp.MustCompile(`(?m)^#{1,6}[ \t]+`)
-	richMarkdownQuotePattern       = regexp.MustCompile(`(?m)^[ \t]*>[ \t]?`)
-	plainTextCitationPattern       = regexp.MustCompile(`\S+[ \t]+\(https?://[^)\s]+\)`)
-	plainTextProtectedSpanPatterns = []*regexp.Regexp{plainTextCitationPattern}
+	richMarkdownDetailsOpenPattern  = regexp.MustCompile(`(?i)<details>\s*<summary>([^<]*)</summary>\s*`)
+	richMarkdownURLLinkPattern      = regexp.MustCompile(`\[([^\]\r\n]+)\]\((https?://[^)\s]+)\)`)
+	richMarkdownUserLinkPattern     = regexp.MustCompile(`\[((?:\\.|[^\]\r\n])*)\]\(tg://user\?id=\d+\)`)
+	richMarkdownHeadingPattern      = regexp.MustCompile(`(?m)^#{1,6}[ \t]+`)
+	richMarkdownQuotePattern        = regexp.MustCompile(`(?m)^[ \t]*>[ \t]?`)
+	plainTextExtraBlankLinesPattern = regexp.MustCompile(`\n(?:[ \t]*\n){2,}`)
+	plainTextCitationPattern        = regexp.MustCompile(`\S+[ \t]+\(https?://[^)\s]+\)`)
+	plainTextProtectedSpanPatterns  = []*regexp.Regexp{plainTextCitationPattern}
 )
 
 // RichMarkdownToPlainText converts application-generated Rich Markdown into
@@ -34,6 +35,10 @@ func RichMarkdownToPlainText(markdown string) string {
 	for _, pattern := range richMarkdownInlineSpanPatterns {
 		plain = pattern.ReplaceAllString(plain, "$1")
 	}
+
+	// Removing the tags between sibling folds leaves runs of blank lines;
+	// keep a single blank line between paragraphs.
+	plain = plainTextExtraBlankLinesPattern.ReplaceAllString(plain, "\n\n")
 
 	return strings.TrimSpace(UnescapeRichMarkdownText(plain))
 }

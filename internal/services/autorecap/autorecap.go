@@ -57,6 +57,22 @@ type targetChat struct {
 	isPrivateSubscriber bool
 }
 
+// recapReplyMarkup returns the keyboard attached to one recap delivery.
+// Copies sent to the group itself carry no keyboard; copies sent to a private
+// subscriber carry only the button that cancels that subscription.
+func (m *AutoRecapService) recapReplyMarkup(target targetChat, chatID int64, chatTitle string) (*tgbotapi.InlineKeyboardMarkup, error) {
+	if !target.isPrivateSubscriber {
+		return nil, nil
+	}
+
+	markup, err := m.chathistories.NewUnsubscribeRecapInlineKeyboardMarkup(m.botService.Bot(), chatID, chatTitle, target.chatID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &markup, nil
+}
+
 func NewAutoRecapService() func(NewAutoRecapParams) (*AutoRecapService, error) {
 	return func(params NewAutoRecapParams) (*AutoRecapService, error) {
 		service := &AutoRecapService{
@@ -240,35 +256,10 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	chatTitle := histories[len(histories)-1].ChatTitle
 
 	// 生成摘要
-	logID, summarizations, recapTrace, err := m.chathistories.SummarizeChatHistories(chatID, chatType, histories)
+	_, summarizations, recapTrace, err := m.chathistories.SummarizeChatHistories(chatID, chatType, histories)
 	if err != nil {
 		m.logger.Error(fmt.Sprintf("failed to summarize last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),
-			zap.String("module", "autorecap"),
-			zap.Int("auto_recap_rates", options.AutoRecapRatesPerDay),
-			zap.Error(err),
-		)
-		return
-	}
-
-	// 獲取反饋統計
-	counts, err := m.chathistories.FindFeedbackRecapsReactionCountsForChatIDAndLogID(chatID, logID)
-	if err != nil {
-		m.logger.Error("failed to find feedback recaps votes for chat",
-			zap.Int64("chat_id", chatID),
-			zap.String("module", "autorecap"),
-			zap.Int("auto_recap_rates", options.AutoRecapRatesPerDay),
-			zap.Error(err),
-		)
-		return
-	}
-
-	// 創建投票按鈕
-	inlineKeyboardMarkup, err := m.chathistories.NewVoteRecapInlineKeyboardMarkup(m.botService.Bot(), chatID, logID, counts.UpVotes, counts.DownVotes, counts.Lmao)
-	if err != nil {
-		m.logger.Error("failed to create vote recap inline keyboard markup",
-			zap.Int64("chat_id", chatID),
-			zap.String("log_id", logID.String()),
 			zap.String("module", "autorecap"),
 			zap.Int("auto_recap_rates", options.AutoRecapRatesPerDay),
 			zap.Error(err),
@@ -304,7 +295,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 
 	// 回顧內容只隨訂閱提示分成兩種變體，先各組裝一次再發送給所有目標
 	buildRecapParts := func(subscriptionChatTitle string) []string {
-		visibleSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+		recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
 			Title:                 chatTitle,
 			Hours:                 hours,
 			Automatic:             true,
@@ -315,7 +306,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 			RecapTrace:            recapTrace,
 		})
 
-		return chathistories.ComposeRichRecapMessages(visibleSummary, summarizations)
+		return chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 	}
 
 	var publicParts, subscriberParts []string
@@ -346,19 +337,15 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 			zap.Int64("summarized_for_chat_id", chatID),
 			zap.Int64("sending_target_chat_id", targetChat.chatID))
 
-		targetKeyboard := inlineKeyboardMarkup
-		if targetChat.isPrivateSubscriber {
-			targetKeyboard, err = m.chathistories.NewVoteRecapWithUnsubscribeInlineKeyboardMarkup(
-				m.botService.Bot(), chatID, chatTitle, targetChat.chatID, logID,
-				counts.UpVotes, counts.DownVotes, counts.Lmao)
-			if err != nil {
-				m.logger.Error("failed to assign callback query data",
-					zap.Int64("chat_id", chatID),
-					zap.Int("auto_recap_rates", options.AutoRecapRatesPerDay),
-					zap.Error(err),
-				)
-				continue
-			}
+		targetKeyboard, err := m.recapReplyMarkup(targetChat, chatID, chatTitle)
+		if err != nil {
+			m.logger.Error("failed to assign callback query data",
+				zap.Int64("chat_id", chatID),
+				zap.Int("auto_recap_rates", options.AutoRecapRatesPerDay),
+				zap.Error(err),
+			)
+
+			continue
 		}
 
 		parts := publicParts
@@ -374,7 +361,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 		sentMessages, err := recapdelivery.SendRichRecapParts(m.botService, recapdelivery.Config{
 			ChatID:      targetChat.chatID,
 			Parts:       parts,
-			ReplyMarkup: &targetKeyboard,
+			ReplyMarkup: targetKeyboard,
 			BeforeSend: func() {
 				limiter.Take()
 			},

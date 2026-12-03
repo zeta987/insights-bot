@@ -134,47 +134,11 @@ func (m *Model) NewFeedbackRecapsLmaoButton(bot *tgbot.Bot, chatID int64, logID 
 	return tgbotapi.NewInlineKeyboardButtonData(lmaoButtonText, lmaoData), nil
 }
 
-func (m *Model) NewVoteRecapInlineKeyboardMarkup(bot *tgbot.Bot, chatID int64, logID uuid.UUID, upVoteCount int, downVoteCount int, lmaoCount int) (tgbotapi.InlineKeyboardMarkup, error) {
-	upVoteButton, err := m.NewFeedbackRecapsUpVoteButton(bot, chatID, logID, upVoteCount)
-	if err != nil {
-		return tgbotapi.InlineKeyboardMarkup{}, err
-	}
-
-	downVoteButton, err := m.NewFeedbackRecapsDownVoteButton(bot, chatID, logID, downVoteCount)
-	if err != nil {
-		return tgbotapi.InlineKeyboardMarkup{}, err
-	}
-
-	lmaoButton, err := m.NewFeedbackRecapsLmaoButton(bot, chatID, logID, lmaoCount)
-	if err != nil {
-		return tgbotapi.InlineKeyboardMarkup{}, err
-	}
-
-	return tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			upVoteButton,
-			downVoteButton,
-			lmaoButton,
-		),
-	), nil
-}
-
-func (m *Model) NewVoteRecapWithUnsubscribeInlineKeyboardMarkup(bot *tgbot.Bot, chatID int64, chatTitle string, fromID int64, logID uuid.UUID, upVoteCount int, downVoteCount int, lmaoCount int) (tgbotapi.InlineKeyboardMarkup, error) {
-	upVoteButton, err := m.NewFeedbackRecapsUpVoteButton(bot, chatID, logID, upVoteCount)
-	if err != nil {
-		return tgbotapi.InlineKeyboardMarkup{}, err
-	}
-
-	downVoteButton, err := m.NewFeedbackRecapsDownVoteButton(bot, chatID, logID, downVoteCount)
-	if err != nil {
-		return tgbotapi.InlineKeyboardMarkup{}, err
-	}
-
-	lmaoButton, err := m.NewFeedbackRecapsLmaoButton(bot, chatID, logID, lmaoCount)
-	if err != nil {
-		return tgbotapi.InlineKeyboardMarkup{}, err
-	}
-
+// NewUnsubscribeRecapInlineKeyboardMarkup builds the keyboard of a recap
+// delivered to a private subscriber: a single button that unsubscribes fromID
+// from the automatic recaps of chatID. The reaction buttons above stay
+// available so that recaps sent before they were removed keep working.
+func (m *Model) NewUnsubscribeRecapInlineKeyboardMarkup(bot *tgbot.Bot, chatID int64, chatTitle string, fromID int64) (tgbotapi.InlineKeyboardMarkup, error) {
 	buttonData, err := bot.AssignOneCallbackQueryData("recap/unsubscribe_recap", recap.UnsubscribeRecapActionData{
 		ChatID:    chatID,
 		ChatTitle: chatTitle,
@@ -185,11 +149,6 @@ func (m *Model) NewVoteRecapWithUnsubscribeInlineKeyboardMarkup(bot *tgbot.Bot, 
 	}
 
 	return tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			upVoteButton,
-			downVoteButton,
-			lmaoButton,
-		),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("取消订阅", buttonData)),
 	), nil
 }

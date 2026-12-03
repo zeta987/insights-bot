@@ -58,11 +58,25 @@ func runeCountWithinUTF8Bytes(runes []rune, maxBytes int) int {
 	return len(runes)
 }
 
+// Summary labels of the collapsible recap folds, kept together so that a
+// localization pass can replace them in one place.
 const (
-	richRecapDetailsOpen   = "<details><summary>詳細總結</summary>\n\n"
-	richRecapDetailsClose  = "\n\n</details>"
-	maxReferencesPerMarker = 5
+	richRecapCondensedFoldLabel = "濃縮總結"
+	richRecapDetailedFoldLabel  = "詳細總結"
+	richRecapModelInfoFoldLabel = "模型資訊"
 )
+
+const (
+	richRecapFoldClose      = "\n\n</details>"
+	richRecapBlockSeparator = "\n\n"
+	maxReferencesPerMarker  = 5
+)
+
+// richRecapFoldOpen starts a native collapsible block whose summary line
+// shows label.
+func richRecapFoldOpen(label string) string {
+	return "<details><summary>" + label + "</summary>\n\n"
+}
 
 var richRecapReferencePattern = regexp.MustCompile(`\{\{tg-ref:([^{}\r\n]*)\}\}`)
 var richMarkdownHTMLTagPattern = regexp.MustCompile(`(?i)</?[a-z][^>\r\n]*>`)
@@ -262,57 +276,119 @@ func ResolveRichRecapReferences(
 	})
 }
 
-// ComposeRichRecapMessages places the condensed summary before collapsible
-// detailed Rich Markdown and splits oversized output into valid containers.
-func ComposeRichRecapMessages(condensedSummary string, detailedSummaries []string) []string {
-	condensedSummary = normalizeRichMarkdown(condensedSummary)
-	detailedSummary := joinRichMarkdownSummaries(detailedSummaries)
+// ComposeRichRecapMessages lays out a recap and splits it into rich messages
+// of at most RichMessageByteLimit bytes. This is the single place that defines
+// the layout: the visible intro, the condensed summary fold, the visible
+// general-group notice, the detailed summary fold, and the model information
+// fold, which always closes the last message. A fold that does not fit in one
+// message is split into several complete folds, so no message ends inside a
+// <details> element.
+func ComposeRichRecapMessages(summary RichRecapSummary, detailedSummaries []string) []string {
+	packer := richRecapPacker{limit: RichMessageByteLimit}
 
-	if condensedSummary == "" && detailedSummary == "" {
-		return []string{}
-	}
-	if detailedSummary == "" {
-		return packRichMarkdownBlocks(
-			splitRichMarkdownBlocks(condensedSummary),
-			RichMessageByteLimit,
-			RichMessageByteLimit,
-		)
-	}
+	packer.add("", summary.intro, true)
+	packer.add(richRecapCondensedFoldLabel, summary.condensed, false)
+	packer.add("", summary.notice, true)
+	packer.add(richRecapDetailedFoldLabel, joinRichMarkdownSummaries(detailedSummaries), false)
+	packer.add(richRecapModelInfoFoldLabel, summary.modelInfo, true)
 
-	wrapperSize := utf8ByteBudget.size(richRecapDetailsOpen + richRecapDetailsClose)
-	detailBodyLimit := RichMessageByteLimit - wrapperSize
-	condensedPrefix := ""
-	if condensedSummary != "" {
-		condensedPrefix = condensedSummary + "\n\n"
-	}
-	firstDetailBodyLimit := detailBodyLimit - utf8ByteBudget.size(condensedPrefix)
+	return packer.finish()
+}
 
-	messages := make([]string, 0, 1)
-	if firstDetailBodyLimit <= 0 {
-		messages = append(messages, packRichMarkdownBlocks(
-			splitRichMarkdownBlocks(condensedSummary),
-			RichMessageByteLimit,
-			RichMessageByteLimit,
-		)...)
-		condensedPrefix = ""
-		firstDetailBodyLimit = detailBodyLimit
+// richRecapPacker fills rich messages section by section, keeping each
+// message within limit UTF-8 bytes.
+type richRecapPacker struct {
+	limit    int
+	messages []string
+	current  string
+}
+
+// room reports how many bytes the next section can still take in the current
+// message once the separator in front of it is counted.
+func (p *richRecapPacker) room() int {
+	if p.current == "" {
+		return p.limit
 	}
 
-	detailChunks := packRichMarkdownBlocks(
-		splitRichMarkdownBlocks(detailedSummary),
-		firstDetailBodyLimit,
-		detailBodyLimit,
-	)
-	for index, detailChunk := range detailChunks {
-		prefix := ""
-		if index == 0 {
-			prefix = condensedPrefix
+	return p.limit - len(p.current) - len(richRecapBlockSeparator)
+}
+
+func (p *richRecapPacker) append(markdown string) {
+	if p.current != "" {
+		p.current += richRecapBlockSeparator
+	}
+
+	p.current += markdown
+}
+
+func (p *richRecapPacker) flush() {
+	if p.current == "" {
+		return
+	}
+
+	p.messages = append(p.messages, p.current)
+	p.current = ""
+}
+
+// add places one section, folded under label unless label is empty. A
+// section that does not fit in the room left is split at Markdown block
+// boundaries, starting in the current message, and every piece of a folded
+// section gets its own complete fold. A keepWhole section moves to a fresh
+// message instead whenever it fits there.
+func (p *richRecapPacker) add(label, markdown string, keepWhole bool) {
+	markdown = normalizeRichMarkdown(markdown)
+	if markdown == "" {
+		return
+	}
+
+	open, closing := "", ""
+	if label != "" {
+		open, closing = richRecapFoldOpen(label), richRecapFoldClose
+	}
+
+	whole := open + markdown + closing
+	if len(whole) <= p.room() {
+		p.append(whole)
+		return
+	}
+
+	if keepWhole {
+		p.flush()
+
+		if len(whole) <= p.room() {
+			p.append(whole)
+			return
+		}
+	}
+
+	wrapperSize := len(open) + len(closing)
+	laterLimit := p.limit - wrapperSize
+	firstLimit := p.room() - wrapperSize
+
+	// Too little room is left for even one rune: start in a fresh message.
+	if firstLimit < utf8.UTFMax {
+		p.flush()
+
+		firstLimit = laterLimit
+	}
+
+	for index, chunk := range packRichMarkdownBlocks(splitRichMarkdownBlocks(markdown), firstLimit, laterLimit) {
+		if index > 0 {
+			p.flush()
 		}
 
-		messages = append(messages, prefix+richRecapDetailsOpen+detailChunk+richRecapDetailsClose)
+		p.append(open + chunk + closing)
+	}
+}
+
+func (p *richRecapPacker) finish() []string {
+	p.flush()
+
+	if p.messages == nil {
+		return []string{}
 	}
 
-	return messages
+	return p.messages
 }
 
 // neutralizeRichMarkdownMentions drops the "@" prefix from model-emitted

@@ -703,21 +703,10 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		return nil, tgbot.NewExceptionError(err).WithMessage("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
 	}
 
-	logID, recapTrace := recapResult.LogID, recapResult.Trace
+	recapTrace := recapResult.Trace
 	summarizations := lo.Filter(recapResult.Summaries, func(item string, _ int) bool { return item != "" })
 	if len(summarizations) == 0 {
 		return nil, tgbot.NewMessageError("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
-	}
-
-	// Find counts for voting buttons BEFORE sending the message
-	counts, err := h.chatHistories.FindFeedbackRecapsReactionCountsForChatIDAndLogID(data.ChatID, logID)
-	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
-	}
-
-	inlineKeyboardMarkup, err := h.chatHistories.NewVoteRecapInlineKeyboardMarkup(c.Bot, data.ChatID, logID, counts.UpVotes, counts.DownVotes, counts.Lmao)
-	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
 	}
 
 	actorName := strings.TrimSpace(c.Update.CallbackQuery.From.FirstName + " " + c.Update.CallbackQuery.From.LastName)
@@ -734,7 +723,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, fmt.Sprintf("過去 %d 小時的群組聊天回顧", data.Hour))
 	}
 
-	visibleSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
 		Title:              groupName,
 		Hours:              int(data.Hour),
 		InitiatorName:      actorName,
@@ -746,7 +735,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		RecapReuse:         recapResult.Reuse,
 	})
 
-	parts := chathistories.ComposeRichRecapMessages(visibleSummary, summarizations)
+	parts := chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 	if len(parts) == 0 {
 		return nil, tgbot.NewMessageError("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
 	}
@@ -760,7 +749,6 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		ChatID:                   c.Update.CallbackQuery.Message.Chat.ID,
 		Parts:                    parts,
 		ReplyToMessageID:         replyToMessageID,
-		ReplyMarkup:              &inlineKeyboardMarkup,
 		AllowSendingWithoutReply: true,
 	})
 	if sendErr != nil {

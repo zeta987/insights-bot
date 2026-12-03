@@ -109,9 +109,10 @@ func generationModelName(trace *openai.GenerationModelExecutionTrace) string {
 	return pickModelName(trace.PrimaryUsedModel, trace.PrimaryModel)
 }
 
-// BuildRichRecapModelInfo renders model provenance as a quiet Rich Markdown
-// quote. The conditional Check repair remains visible without implying that it
-// ran for every recap.
+// BuildRichRecapModelInfo renders model provenance as a Rich Markdown list for
+// the model information fold, whose summary line carries the title. The
+// conditional Check repair remains visible without implying that it ran for
+// every recap.
 func BuildRichRecapModelInfo(condensedTrace *openai.CondensedExecutionTrace, recapTrace *openai.RecapExecutionTrace) string {
 	condensedModel := "資訊不可用"
 	if condensedTrace != nil {
@@ -138,10 +139,8 @@ func BuildRichRecapModelInfo(condensedTrace *openai.CondensedExecutionTrace, rec
 	}
 
 	return strings.Join([]string{
-		"> **模型資訊**",
-		">",
-		"> - 濃縮總結：" + EscapeRichMarkdownText(condensedModel),
-		"> - 詳細總結：" + EscapeRichMarkdownText(detailModel),
-		"> - 校對模型：" + EscapeRichMarkdownText(checkModel),
+		"- 濃縮總結：" + EscapeRichMarkdownText(condensedModel),
+		"- 詳細總結：" + EscapeRichMarkdownText(detailModel),
+		"- 校對模型：" + EscapeRichMarkdownText(checkModel),
 	}, "\n")
 }

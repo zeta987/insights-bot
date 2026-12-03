@@ -83,6 +83,35 @@ func TestSendRichRecapParts(t *testing.T) {
 	assert.Nil(t, second.ReplyMarkup)
 }
 
+func TestSendRichRecapPartsWithoutReplyMarkupSendsNoKeyboard(t *testing.T) {
+	sender := &fakeSender{}
+
+	_, err := SendRichRecapParts(sender, Config{ChatID: -100123, Parts: []string{"first", "second"}})
+	require.NoError(t, err)
+	require.Len(t, sender.richConfigs, 2)
+
+	for _, config := range sender.richConfigs {
+		assert.Nil(t, config.ReplyMarkup)
+	}
+}
+
+func TestSendRichRecapPartsWithoutReplyMarkupSendsNoKeyboardInPlainFallback(t *testing.T) {
+	sender := &fakeSender{
+		richErrors: []error{&tgbotapi.Error{
+			Code:    400,
+			Message: "Bad Request: can't parse entities: malformed markdown",
+		}},
+	}
+
+	_, err := SendRichRecapParts(sender, Config{ChatID: -100123, Parts: []string{"**first**", "**second**"}})
+	require.NoError(t, err)
+	require.Len(t, sender.plain, 2)
+
+	for _, config := range sender.plain {
+		assert.Nil(t, config.ReplyMarkup)
+	}
+}
+
 func TestSendRichRecapPartsFallsBackToPlainTextForFormattingBadRequest(t *testing.T) {
 	sender := &fakeSender{
 		richErrors: []error{&tgbotapi.Error{
@@ -357,8 +386,14 @@ func TestRichRecapSummaryFallsBackToCompleteSegmentedPlainText(t *testing.T) {
 	require.Contains(t, plain, "【TG BOT 測試】聊天回顧")
 	require.Contains(t, plain, "用戶 TestUser(測試...) 發起 1 小時總結")
 	require.NotContains(t, plain, "tg://user")
-	require.Contains(t, plain, "模型資訊")
-	require.Contains(t, plain, "校對模型：checkModel")
+	require.Contains(t, plain, "濃縮總結\n\n測試摘要\n\n- 觸發方式：/recap")
+	require.Contains(t, plain, "詳細總結\n\n討論內容")
+	require.Contains(t, plain, "模型資訊\n\n- 濃縮總結：condensedModel\n- 詳細總結：detailModel\n- 校對模型：checkModel")
+	require.True(t, strings.HasSuffix(plain, "校對模型：checkModel"), plain)
 	require.NotContains(t, plain, "> ")
+	require.NotContains(t, plain, "<details")
+	require.NotContains(t, plain, "</details>")
+	require.NotContains(t, plain, "summary>")
+	require.NotContains(t, plain, "\n\n\n")
 	require.Contains(t, plain, "1 (https://t.me/c/123/45)")
 }

@@ -20,12 +20,14 @@ func TestBuildRichRecapModelInfoShowsConfiguredCheckModelInStandby(t *testing.T)
 	)
 
 	require.Equal(t, strings.Join([]string{
-		"> **模型資訊**",
-		">",
-		"> - 濃縮總結：condensedModel",
-		"> - 詳細總結：detailModel",
-		"> - 校對模型：checkModel",
+		"- 濃縮總結：condensedModel",
+		"- 詳細總結：detailModel",
+		"- 校對模型：checkModel",
 	}, "\n"), info)
+	// The fold's summary line carries the title, so the list has no quote or
+	// bold heading of its own.
+	require.NotContains(t, info, ">")
+	require.NotContains(t, info, "模型資訊")
 	require.NotContains(t, info, "完成")
 	require.NotContains(t, info, "待命")
 	require.NotContains(t, info, "🤖")
@@ -52,10 +54,10 @@ func TestBuildRichRecapModelInfoShowsCheckBackupRepair(t *testing.T) {
 		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "detailModel"}},
 	)
 
-	require.Contains(t, info, "> - 校對模型：checkBackup")
+	require.Contains(t, info, "- 校對模型：checkBackup")
 	require.NotContains(t, info, "修復")
 	require.NotContains(t, info, "備用")
-	require.Equal(t, 5, len(strings.Split(info, "\n")))
+	require.Equal(t, 3, len(strings.Split(info, "\n")))
 }
 
 func TestBuildRichRecapModelInfoTreatsBackupOnlyCheckConfigAsUnset(t *testing.T) {
@@ -69,8 +71,8 @@ func TestBuildRichRecapModelInfoTreatsBackupOnlyCheckConfigAsUnset(t *testing.T)
 		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "detailModel"}},
 	)
 
-	require.Contains(t, info, "> - 校對模型：未設定")
-	require.NotContains(t, info, "> - 校對模型：checkBackup")
+	require.Contains(t, info, "- 校對模型：未設定")
+	require.NotContains(t, info, "- 校對模型：checkBackup")
 }
 
 func TestBuildRichRecapModelInfoShowsEveryModelThatProducedDetailSlices(t *testing.T) {
@@ -86,7 +88,7 @@ func TestBuildRichRecapModelInfoShowsEveryModelThatProducedDetailSlices(t *testi
 		}},
 	)
 
-	require.Contains(t, info, "> - 詳細總結：detailPrimary、detailBackup")
+	require.Contains(t, info, "- 詳細總結：detailPrimary、detailBackup")
 }
 
 func TestBuildRichRecapModelInfoUsesResolvedSuccessfulCheckModel(t *testing.T) {
@@ -105,8 +107,8 @@ func TestBuildRichRecapModelInfoUsesResolvedSuccessfulCheckModel(t *testing.T) {
 		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
 	)
 
-	require.Contains(t, info, "> - 校對模型：resolvedCheck")
-	require.NotContains(t, info, "> - 校對模型：checkAlias")
+	require.Contains(t, info, "- 校對模型：resolvedCheck")
+	require.NotContains(t, info, "- 校對模型：checkAlias")
 }
 
 func TestBuildRichRecapModelInfoHidesFailedBackupModel(t *testing.T) {
@@ -124,7 +126,7 @@ func TestBuildRichRecapModelInfoHidesFailedBackupModel(t *testing.T) {
 		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
 	)
 
-	require.Contains(t, info, "> - 濃縮總結：資訊不可用")
+	require.Contains(t, info, "- 濃縮總結：資訊不可用")
 	require.NotContains(t, info, "resolvedFailedBackup")
 }
 
@@ -151,8 +153,8 @@ func TestBuildRichRecapModelInfoShowsBackupThatSuppliedCheckRepair(t *testing.T)
 		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
 	)
 
-	require.Contains(t, info, "> - 濃縮總結：resolvedBackupSource")
-	require.Contains(t, info, "> - 校對模型：resolvedCheck")
+	require.Contains(t, info, "- 濃縮總結：resolvedBackupSource")
+	require.Contains(t, info, "- 校對模型：resolvedCheck")
 }
 
 func TestBuildRichRecapModelInfoKeepsConfiguredEffortSuffix(t *testing.T) {
@@ -182,9 +184,9 @@ func TestBuildRichRecapModelInfoKeepsConfiguredEffortSuffix(t *testing.T) {
 		}},
 	)
 
-	require.Contains(t, info, "> - 濃縮總結："+EscapeRichMarkdownText("gemini-3.8-flash-high"))
-	require.Contains(t, info, "> - 詳細總結："+EscapeRichMarkdownText("gemini-4-carbon-high、gpt-6.1-sol-xhigh"))
-	require.Contains(t, info, "> - 校對模型："+EscapeRichMarkdownText("gpt-6.1-sol-xhigh"))
+	require.Contains(t, info, "- 濃縮總結："+EscapeRichMarkdownText("gemini-3.8-flash-high"))
+	require.Contains(t, info, "- 詳細總結："+EscapeRichMarkdownText("gemini-4-carbon-high、gpt-6.1-sol-xhigh"))
+	require.Contains(t, info, "- 校對模型："+EscapeRichMarkdownText("gpt-6.1-sol-xhigh"))
 }
 
 func TestGenerationModelNameDisplay(t *testing.T) {
