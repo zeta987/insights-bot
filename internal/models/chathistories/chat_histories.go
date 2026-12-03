@@ -308,6 +308,11 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if message == nil || message.Chat == nil {
 		return nil
 	}
+	// Live location updates arrive as edits many times a minute. A message
+	// with nothing recordable was never stored, so there is nothing to do.
+	if !m.mayHaveBeenRecorded(message) {
+		return nil
+	}
 
 	chatID, messageID := message.Chat.ID, int64(message.MessageID)
 
@@ -361,6 +366,15 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	}
 
 	return batchErr
+}
+
+// mayHaveBeenRecorded reports whether a stored copy of message can exist: it
+// has text, a caption, or media that composeHistoryText records when media
+// understanding is on. Every attachment that can carry a caption is such
+// media, so the answer does not depend on media understanding, and an edit
+// that removes a caption still clears the stored one.
+func (m *Model) mayHaveBeenRecorded(message *tgbotapi.Message) bool {
+	return message.Text != "" || message.Caption != "" || m.messageMediaPart(message) != nil
 }
 
 // writeHistoryText stores the enriched text of a message. Enrichment is not
