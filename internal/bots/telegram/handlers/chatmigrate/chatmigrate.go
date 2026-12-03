@@ -145,17 +145,9 @@ func (h *Handlers) handleChatMigrationFrom(c *tgbot.Context) (tgbot.Response, er
 		zap.Int64("to_chat_id", toChatID),
 	)
 
-	language, err := h.tgchats.FindLanguageForGroups(toChatID, "")
-	if err != nil {
-		h.logger.Error("failed to find language for groups",
-			zap.Int64("chat_id", toChatID),
-			zap.Error(err),
-		)
-	}
-
 	message := tgbotapi.NewMessage(
 		toChatID,
-		h.i18n.TWithLanguage(language, "modules.chatMigration.notification", i18n.M{
+		h.i18n.TWithLanguage(h.tgchats.ResolveUILanguage(toChatID), "modules.telegram.chatMigration.notification", i18n.M{
 			"Name":     tgbot.FullNameFromFirstAndLastName(c.Bot.Self.FirstName, c.Bot.Self.LastName),
 			"Username": c.Bot.Self.UserName,
 		}),

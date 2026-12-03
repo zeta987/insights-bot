@@ -39,6 +39,12 @@ const (
 	UpdateTypeChatMigrationTo    UpdateType = "chat_migration_to"
 )
 
+// LanguageResolver returns the canonical UI language code (see
+// i18n.SupportedUILanguages) of a group, supergroup or channel. The tgbot
+// package cannot reach the database, so the application provides it through
+// Dispatcher.SetLanguageResolver.
+type LanguageResolver func(chatID int64) string
+
 type Context struct {
 	Bot    *Bot
 	Update tgbotapi.Update
@@ -47,6 +53,10 @@ type Context struct {
 
 	mutex         sync.Mutex
 	rueidisClient rueidis.Client
+
+	languageMutex    sync.Mutex
+	languageResolver LanguageResolver
+	chatLanguages    map[int64]string
 
 	abort bool
 
@@ -134,25 +144,138 @@ func (c *Context) IsAborted() bool {
 	return c.abort
 }
 
+// T localizes key with the UI language of this update, see Language.
 func (c *Context) T(key string, args ...any) string {
 	return c.I18n.TWithLanguage(c.Language(), key, args...)
 }
 
+// TForChat localizes key with the UI language of the given group, for
+// messages about that group sent elsewhere, such as a private chat with an
+// admin. It uses the language resolver, or i18n.DefaultUILanguage when none
+// is set.
+func (c *Context) TForChat(chatID int64, key string, args ...any) string {
+	return c.I18n.TWithLanguage(c.LanguageForChat(chatID), key, args...)
+}
+
+// SetLanguageResolver sets how this context resolves the UI language of a
+// group, supergroup or channel. The dispatcher calls it for every context
+// it creates; tests can call it to inject a fake resolver.
+func (c *Context) SetLanguageResolver(resolver LanguageResolver) {
+	c.languageMutex.Lock()
+	defer c.languageMutex.Unlock()
+
+	c.languageResolver = resolver
+	c.chatLanguages = nil
+}
+
+// Language returns the canonical UI language code for this update:
+//   - groups, supergroups and channels use the chat's language from the
+//     language resolver, or i18n.DefaultUILanguage when none is set;
+//   - private chats use the sender's Telegram language, normalized with
+//     i18n.NormalizeUILanguage;
+//   - updates without a chat use i18n.DefaultUILanguage.
+//
+// The resolver is called lazily and at most once per chat per context.
 func (c *Context) Language() string {
-	if c.Update.SentFrom() == nil {
-		c.Logger.Warn("update.SentFrom() is nil, fallback to 'en' language.")
-		return "en"
+	chat := c.chat()
+	if chat == nil {
+		return i18n.DefaultUILanguage
+	}
+	if telegram.ChatType(chat.Type) == telegram.ChatTypePrivate {
+		sender := c.sender()
+		if sender == nil {
+			return i18n.DefaultUILanguage
+		}
+
+		return i18n.NormalizeUILanguage(sender.LanguageCode)
 	}
 
-	languageCode := c.Update.SentFrom().LanguageCode
-	if languageCode == "" {
-		c.Logger.Warn("update.SentFrom().LanguageCode is empty, fallback to 'en' language.")
-		return "en"
+	return c.LanguageForChat(chat.ID)
+}
+
+// LanguageForChat returns the UI language of a group, supergroup or channel
+// through the language resolver, or i18n.DefaultUILanguage when no resolver
+// is set or it returns an unsupported code. Results are memoized per
+// context.
+func (c *Context) LanguageForChat(chatID int64) string {
+	c.languageMutex.Lock()
+	defer c.languageMutex.Unlock()
+
+	if c.languageResolver == nil {
+		return i18n.DefaultUILanguage
+	}
+	if language, ok := c.chatLanguages[chatID]; ok {
+		return language
 	}
 
-	c.Logger.Debug("resolved language code", zap.String("languageCode", languageCode))
+	language := c.languageResolver(chatID)
+	if !i18n.IsSupportedUILanguage(language) {
+		if c.Logger != nil {
+			c.Logger.Warn("language resolver returned an unsupported UI language, fallback to default",
+				zap.Int64("chat_id", chatID),
+				zap.String("language", language),
+				zap.String("fallback", i18n.DefaultUILanguage),
+			)
+		}
 
-	return languageCode
+		language = i18n.DefaultUILanguage
+	}
+	if c.chatLanguages == nil {
+		c.chatLanguages = make(map[int64]string)
+	}
+
+	c.chatLanguages[chatID] = language
+
+	return language
+}
+
+// chat returns the chat of the update without the nil dereferences of
+// tgbotapi.Update.FromChat, and also covers member and join request
+// updates.
+func (c *Context) chat() *tgbotapi.Chat {
+	switch {
+	case c.Update.Message != nil:
+		return c.Update.Message.Chat
+	case c.Update.EditedMessage != nil:
+		return c.Update.EditedMessage.Chat
+	case c.Update.ChannelPost != nil:
+		return c.Update.ChannelPost.Chat
+	case c.Update.EditedChannelPost != nil:
+		return c.Update.EditedChannelPost.Chat
+	case c.Update.CallbackQuery != nil:
+		if c.Update.CallbackQuery.Message == nil {
+			return nil
+		}
+
+		return c.Update.CallbackQuery.Message.Chat
+	case c.Update.MyChatMember != nil:
+		return &c.Update.MyChatMember.Chat
+	case c.Update.ChatMember != nil:
+		return &c.Update.ChatMember.Chat
+	case c.Update.ChatJoinRequest != nil:
+		return &c.Update.ChatJoinRequest.Chat
+	default:
+		return nil
+	}
+}
+
+// sender returns the user who caused the update, including member and
+// join request updates that tgbotapi.Update.SentFrom does not cover.
+func (c *Context) sender() *tgbotapi.User {
+	if from := c.Update.SentFrom(); from != nil {
+		return from
+	}
+
+	switch {
+	case c.Update.MyChatMember != nil:
+		return &c.Update.MyChatMember.From
+	case c.Update.ChatMember != nil:
+		return &c.Update.ChatMember.From
+	case c.Update.ChatJoinRequest != nil:
+		return &c.Update.ChatJoinRequest.From
+	default:
+		return nil
+	}
 }
 
 func (c *Context) initForCallbackQuery(route, routeHash, actionDataHash string) {

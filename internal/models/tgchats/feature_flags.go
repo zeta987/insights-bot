@@ -66,6 +66,8 @@ func (m *Model) findOrCreateFeatureFlagForGroups(chatID int64, chatType telegram
 	return featureFlags, nil
 }
 
+// FindLanguageForGroups returns the raw stored language, which may be a
+// legacy value. Use ResolveUILanguage to localize messages.
 func (m *Model) FindLanguageForGroups(chatID int64, chatTitle string) (string, error) {
 	featureFlags, err := m.findOneFeatureFlagForGroups(chatID, chatTitle)
 	if err != nil {
@@ -78,6 +80,8 @@ func (m *Model) FindLanguageForGroups(chatID int64, chatTitle string) (string, e
 	return featureFlags.FeatureLanguage, nil
 }
 
+// SetLanguageForGroups stores language without validating it. Use
+// SetUILanguage to change the UI language of a group.
 func (m *Model) SetLanguageForGroups(chatID int64, chatType telegram.ChatType, chatTitle string, language string) error {
 	if !lo.Contains([]telegram.ChatType{telegram.ChatTypeGroup, telegram.ChatTypeSuperGroup}, chatType) {
 		return nil

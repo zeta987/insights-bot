@@ -33,6 +33,7 @@ type Dispatcher struct {
 	newChatMembersHandlers     []Handler
 	myChatMemberHandlers       []Handler
 	chatMigrationFromHandlers  []Handler
+	languageResolver           LanguageResolver
 }
 
 func NewDispatcher() func(logger *logger.Logger, i18n *i18n.I18n) *Dispatcher {
@@ -73,6 +74,20 @@ func NewDispatcher() func(logger *logger.Logger, i18n *i18n.I18n) *Dispatcher {
 
 func (d *Dispatcher) Use(middleware MiddlewareFunc) {
 	d.middlewares = append(d.middlewares, middleware)
+}
+
+// SetLanguageResolver sets the resolver that every middleware and handler
+// context uses for the UI language of groups and channels. Set it before
+// the bot starts dispatching updates.
+func (d *Dispatcher) SetLanguageResolver(resolver LanguageResolver) {
+	d.languageResolver = resolver
+}
+
+func (d *Dispatcher) newContext(bot *tgbotapi.BotAPI, update tgbotapi.Update, rueidisClient rueidis.Client) *Context {
+	ctx := NewContext(bot, update, d.Logger, d.I18n, rueidisClient)
+	ctx.SetLanguageResolver(d.languageResolver)
+
+	return ctx
 }
 
 func (d *Dispatcher) OnCommand(cmd string, commandHelp func(c *Context) string, h Handler) {
@@ -222,11 +237,19 @@ func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
 		}
 	}()
 
-	callbackQueryActionInvalidErrMessage := tgbotapi.NewEditMessageText(c.Update.CallbackQuery.Message.Chat.ID, c.Update.CallbackQuery.Message.MessageID, "抱歉，因为操作无效，此操作无法进行，请重新发起操作后再试。")
+	// Built only on the invalid paths, so valid callbacks skip the language
+	// lookup.
+	sendCallbackQueryActionInvalidErrMessage := func() {
+		c.Bot.MayRequest(tgbotapi.NewEditMessageText(
+			c.Update.CallbackQuery.Message.Chat.ID,
+			c.Update.CallbackQuery.Message.MessageID,
+			c.T("system.errors.invalidCallbackAction"),
+		))
+	}
 
 	routeHash, actionDataHash := c.Bot.routeHashAndActionHashFromData(c.Update.CallbackQuery.Data)
 	if routeHash == "" || actionDataHash == "" {
-		c.Bot.MayRequest(callbackQueryActionInvalidErrMessage)
+		sendCallbackQueryActionInvalidErrMessage()
 		return
 	}
 
@@ -237,7 +260,7 @@ func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
 
 	handler, ok := d.callbackQueryHandlers[routeHash]
 	if !ok || handler == nil {
-		c.Bot.MayRequest(callbackQueryActionInvalidErrMessage)
+		sendCallbackQueryActionInvalidErrMessage()
 		return
 	}
 
@@ -249,7 +272,7 @@ func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
 		return
 	}
 	if c.callbackQueryHandlerActionDataIsEmpty {
-		c.Bot.MayRequest(callbackQueryActionInvalidErrMessage)
+		sendCallbackQueryActionInvalidErrMessage()
 		return
 	}
 
@@ -400,10 +423,10 @@ func (d *Dispatcher) dispatchChatMigrationTo(c *Context) {
 
 func (d *Dispatcher) Dispatch(bot *tgbotapi.BotAPI, update tgbotapi.Update, rueidisClient rueidis.Client) {
 	for _, m := range d.middlewares {
-		m(NewContext(bot, update, d.Logger, d.I18n, rueidisClient), func() {})
+		m(d.newContext(bot, update, rueidisClient), func() {})
 	}
 
-	ctx := NewContext(bot, update, d.Logger, d.I18n, rueidisClient)
+	ctx := d.newContext(bot, update, rueidisClient)
 	switch ctx.UpdateType() {
 	case UpdateTypeMessage:
 		d.dispatchMessage(ctx)
