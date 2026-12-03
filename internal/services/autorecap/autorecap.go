@@ -295,7 +295,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 
 	// 回顧內容只隨訂閱提示分成兩種變體，先各組裝一次再發送給所有目標
 	buildRecapParts := func(subscriptionChatTitle string) []string {
-		visibleSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+		recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
 			Title:                 chatTitle,
 			Hours:                 hours,
 			Automatic:             true,
@@ -306,7 +306,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 			RecapTrace:            recapTrace,
 		})
 
-		return chathistories.ComposeRichRecapMessages(visibleSummary, summarizations)
+		return chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 	}
 
 	var publicParts, subscriberParts []string

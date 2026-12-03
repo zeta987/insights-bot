@@ -723,7 +723,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, fmt.Sprintf("過去 %d 小時的群組聊天回顧", data.Hour))
 	}
 
-	visibleSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
 		Title:              groupName,
 		Hours:              int(data.Hour),
 		InitiatorName:      actorName,
@@ -735,7 +735,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		RecapReuse:         recapResult.Reuse,
 	})
 
-	parts := chathistories.ComposeRichRecapMessages(visibleSummary, summarizations)
+	parts := chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 	if len(parts) == 0 {
 		return nil, tgbot.NewMessageError("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
 	}

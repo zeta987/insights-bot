@@ -96,34 +96,46 @@ func FallbackCondensedSummary(summarizations []string, defaultSummary string) st
 	return head
 }
 
-// BuildRichRecapSummary creates the always-visible Rich Markdown prefix shared
-// by manual, automatic, subscribed, and forwarded recaps.
-func BuildRichRecapSummary(config RichRecapSummaryConfig) string {
-	blocks := []string{richRecapHeading(config.Title)}
+// RichRecapSummary holds the Rich Markdown parts shared by manual, automatic,
+// subscribed, and forwarded recaps before they are laid out. Only
+// ComposeRichRecapMessages decides their order and which of them are folded.
+type RichRecapSummary struct {
+	// intro is the visible heading, metadata, and subscription notice.
+	intro string
+	// condensed is the sanitized condensed summary.
+	condensed string
+	// notice is the visible general-group notice, empty when not needed.
+	notice string
+	// modelInfo lists the models behind the recap and any reused recaps.
+	modelInfo string
+}
+
+// BuildRichRecapSummary renders the parts of a recap that surround the
+// detailed summary. Model-authored text is sanitized here, before
+// ComposeRichRecapMessages wraps it in folds.
+func BuildRichRecapSummary(config RichRecapSummaryConfig) RichRecapSummary {
+	intro := []string{richRecapHeading(config.Title)}
 	if metadata := richRecapMetadata(config); metadata != "" {
-		blocks = append(blocks, metadata)
+		intro = append(intro, metadata)
 	}
 	if strings.TrimSpace(config.SubscriptionChatTitle) != "" {
-		blocks = append(blocks, "> 📬 這是您訂閱的 **"+
+		intro = append(intro, "> 📬 這是您訂閱的 **"+
 			EscapeRichMarkdownText(config.SubscriptionChatTitle)+"** 群組定時聊天回顧。")
 	}
 
-	blocks = append(blocks, "## 濃縮總結")
-	if condensed := SanitizeCondensedRecapMarkdown(cleanCondensedSummaryForDisplay(config.CondensedSummary)); condensed != "" {
-		blocks = append(blocks, condensed)
+	summary := RichRecapSummary{
+		intro:     strings.Join(intro, "\n\n"),
+		condensed: SanitizeCondensedRecapMarkdown(cleanCondensedSummaryForDisplay(config.CondensedSummary)),
+		modelInfo: BuildRichRecapModelInfo(config.CondensedTrace, config.RecapTrace),
 	}
 	if config.GeneralGroupNotice {
-		blocks = append(blocks, "> 💡 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。")
+		summary.notice = "> 💡 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。"
 	}
-	modelInfo := BuildRichRecapModelInfo(config.CondensedTrace, config.RecapTrace)
-
 	if reuseLine := richRecapReuseLine(config.RecapReuse); reuseLine != "" {
-		modelInfo += "\n" + reuseLine
+		summary.modelInfo += "\n" + reuseLine
 	}
 
-	blocks = append(blocks, "---", modelInfo)
-
-	return strings.Join(blocks, "\n\n")
+	return summary
 }
 
 // richRecapReuseLine reports how many earlier recaps were merged, how long
@@ -138,7 +150,7 @@ func richRecapReuseLine(reuse *RecapReuse) string {
 		summarized = fmt.Sprintf("另摘要 %d 則訊息", reuse.SummarizedMessages)
 	}
 
-	return fmt.Sprintf("> - 沿用回顧：%d 份（最近一份涵蓋到%s），%s",
+	return fmt.Sprintf("- 沿用回顧：%d 份（最近一份涵蓋到%s），%s",
 		reuse.ReusedRecaps,
 		formatRecapReuseAge(reuse.LastReusedMessageAge),
 		summarized,

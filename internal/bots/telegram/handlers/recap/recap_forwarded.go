@@ -113,7 +113,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 	if initiatorName == "" {
 		initiatorName = c.Update.Message.From.UserName
 	}
-	visibleSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
 		Title:            "轉發訊息",
 		InitiatorName:    initiatorName,
 		InitiatorUserID:  c.Update.Message.From.ID,
@@ -121,7 +121,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 		CondensedTrace:   condensedTrace,
 		RecapTrace:       recapTrace,
 	})
-	parts := chathistories.ComposeRichRecapMessages(visibleSummary, summarizations)
+	parts := chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 
 	sentMessages, sendErr := recapdelivery.SendRichRecapParts(c.Bot, recapdelivery.Config{
 		ChatID:                   c.Update.Message.Chat.ID,
