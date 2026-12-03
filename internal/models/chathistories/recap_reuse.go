@@ -18,7 +18,9 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nekomeowww/insights-bot/ent"
+	"github.com/nekomeowww/insights-bot/ent/chathistories"
 	"github.com/nekomeowww/insights-bot/ent/logchathistoriesrecap"
+	"github.com/nekomeowww/insights-bot/ent/predicate"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
@@ -155,6 +157,7 @@ func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatH
 			logchathistoriesrecap.LastMessageIDLTE(lastMessageID),
 			logchathistoriesrecap.CreatedAtGTE(windowStart),
 			logchathistoriesrecap.RecapOutputsNEQ(""),
+			noMessageEditedSinceRecap(),
 		).
 		Order(
 			logchathistoriesrecap.ByLastMessageID(sql.OrderDesc()),
@@ -162,6 +165,29 @@ func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatH
 		).
 		Limit(maxReusableRecapCandidates).
 		All(context.Background())
+}
+
+// noMessageEditedSinceRecap keeps recaps none of whose messages was edited or
+// removed after the recap was written, since such a recap may still carry
+// the earlier text. Removed messages stay as tombstones, so they are found
+// here although recap windows leave them out. updated_at only moves on edits
+// and removals; media enrichment leaves it alone.
+func noMessageEditedSinceRecap() predicate.LogChatHistoriesRecap {
+	return func(s *sql.Selector) {
+		builder := sql.Dialect(s.Dialect())
+		histories := builder.Table(chathistories.Table)
+
+		s.Where(sql.NotExists(
+			builder.Select(histories.C(chathistories.FieldID)).
+				From(histories).
+				Where(sql.And(
+					sql.ColumnsEQ(histories.C(chathistories.FieldChatID), s.C(logchathistoriesrecap.FieldChatID)),
+					sql.ColumnsGTE(histories.C(chathistories.FieldMessageID), s.C(logchathistoriesrecap.FieldFirstMessageID)),
+					sql.ColumnsLTE(histories.C(chathistories.FieldMessageID), s.C(logchathistoriesrecap.FieldLastMessageID)),
+					sql.ColumnsGT(histories.C(chathistories.FieldUpdatedAt), s.C(logchathistoriesrecap.FieldCreatedAt)),
+				)),
+		))
+	}
 }
 
 // chooseReusableRecaps picks earlier recaps for the window, starting from the

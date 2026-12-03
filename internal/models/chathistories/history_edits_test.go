@@ -1,0 +1,396 @@
+package chathistories
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/samber/lo"
+	goopenai "github.com/sashabaranov/go-openai"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/insights-bot/ent"
+	"github.com/nekomeowww/insights-bot/ent/chathistories"
+	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
+)
+
+func newEditTestMessage(chatID int64, messageID int, text string) *tgbotapi.Message {
+	return &tgbotapi.Message{
+		MessageID: messageID,
+		From:      &tgbotapi.User{ID: 42, FirstName: "Tester"},
+		Chat:      &tgbotapi.Chat{ID: chatID, Type: "supergroup", Title: "edit test"},
+		Date:      int(time.Now().Unix()),
+		Text:      text,
+	}
+}
+
+// editTestChats keeps chat IDs apart when the clock does not move between
+// two calls.
+var editTestChats atomic.Int64
+
+func newEditTestChat(t *testing.T) int64 {
+	t.Helper()
+
+	chatID := -time.Now().UnixNano() - editTestChats.Add(1)
+	cleanupMediaChat(t, chatID)
+
+	return chatID
+}
+
+func storedHistory(t *testing.T, chatID int64, messageID int) *ent.ChatHistories {
+	t.Helper()
+
+	history, err := model.ent.ChatHistories.Query().
+		Where(chathistories.ChatID(chatID), chathistories.MessageID(int64(messageID))).
+		Only(context.Background())
+	require.NoError(t, err)
+
+	return history
+}
+
+// markHistoriesUpdatedAt sets updated_at of every row of a chat, so a test can
+// tell which later writes marked a row edited.
+func markHistoriesUpdatedAt(t *testing.T, chatID, updatedAt int64) {
+	t.Helper()
+
+	_, err := model.ent.ChatHistories.Update().
+		Where(chathistories.ChatID(chatID)).
+		SetUpdatedAt(updatedAt).
+		Save(context.Background())
+	require.NoError(t, err)
+}
+
+func countHistories(t *testing.T, chatID int64) int {
+	t.Helper()
+
+	count, err := model.ent.ChatHistories.Query().Where(chathistories.ChatID(chatID)).Count(context.Background())
+	require.NoError(t, err)
+
+	return count
+}
+
+func windowMessageIDs(t *testing.T, chatID int64) []int64 {
+	t.Helper()
+
+	histories, err := model.FindChatHistoriesByTimeBefore(chatID, time.Hour)
+	require.NoError(t, err)
+
+	return lo.Map(histories, func(history *ent.ChatHistories, _ int) int64 { return history.MessageID })
+}
+
+func TestUpdateOneTelegramChatHistoryTombstonesAnEditWithNothingToRecord(t *testing.T) {
+	chatID := newEditTestChat(t)
+
+	// Media understanding is off, so the caption is all that is recorded.
+	photo := newEditTestMessage(chatID, 1, "")
+	photo.Photo = []tgbotapi.PhotoSize{{FileID: "cat.jpg", FileUniqueID: uniqueMediaID(), Width: 800, Height: 600}}
+	photo.Caption = "secret caption"
+	require.NoError(t, model.SaveOneTelegramChatHistory(photo))
+
+	reply := newEditTestMessage(chatID, 2, "nice")
+	reply.ReplyToMessage = photo
+	require.NoError(t, model.SaveOneTelegramChatHistory(reply))
+	require.NoError(t, model.SaveOneTelegramChatHistory(newEditTestMessage(chatID, 3, "unrelated")))
+	require.Equal(t, "secret caption", storedHistory(t, chatID, 2).RepliedToText)
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	edited := *photo
+	edited.Caption = ""
+	edited.EditDate = photo.Date + 10
+	require.NoError(t, model.UpdateOneTelegramChatHistory(&edited))
+
+	tombstone := storedHistory(t, chatID, 1)
+	assert.Empty(t, tombstone.Text)
+	assert.Empty(t, tombstone.RepliedToText)
+	assert.Greater(t, tombstone.UpdatedAt, int64(1))
+
+	replyRow := storedHistory(t, chatID, 2)
+	assert.Equal(t, "nice", replyRow.Text)
+	assert.Empty(t, replyRow.RepliedToText, "replies lose their copy of the removed caption")
+	assert.Equal(t, int64(1), replyRow.UpdatedAt)
+
+	assert.Equal(t, []int64{2, 3}, windowMessageIDs(t, chatID))
+}
+
+func TestUpdateOneTelegramChatHistoryRefreshesReplyCopiesUntilTombstoned(t *testing.T) {
+	chatID := newEditTestChat(t)
+	otherChatID := newEditTestChat(t)
+
+	original := newEditTestMessage(chatID, 1, "original")
+	require.NoError(t, model.SaveOneTelegramChatHistory(original))
+
+	reply := newEditTestMessage(chatID, 2, "agreed")
+	reply.ReplyToMessage = original
+	require.NoError(t, model.SaveOneTelegramChatHistory(reply))
+
+	// The same message ID in another chat is a different message.
+	elsewhere := newEditTestMessage(otherChatID, 2, "elsewhere")
+	elsewhere.ReplyToMessage = newEditTestMessage(otherChatID, 1, "original")
+	require.NoError(t, model.SaveOneTelegramChatHistory(elsewhere))
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	edited := *original
+	edited.Text = "rewritten"
+	require.NoError(t, model.UpdateOneTelegramChatHistory(&edited))
+
+	editedRow := storedHistory(t, chatID, 1)
+	assert.Equal(t, "rewritten", editedRow.Text)
+	assert.Greater(t, editedRow.UpdatedAt, int64(1))
+
+	replyRow := storedHistory(t, chatID, 2)
+	assert.Equal(t, "rewritten", replyRow.RepliedToText)
+	assert.Equal(t, int64(1), replyRow.UpdatedAt, "replied_to_text is not part of a recap prompt")
+	assert.Equal(t, "original", storedHistory(t, otherChatID, 2).RepliedToText)
+
+	require.NoError(t, model.TombstoneTelegramChatHistories(chatID, []int64{1}))
+	assert.Empty(t, storedHistory(t, chatID, 2).RepliedToText)
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	late := edited
+	late.Text = "late edit"
+	require.NoError(t, model.UpdateOneTelegramChatHistory(&late))
+
+	tombstone := storedHistory(t, chatID, 1)
+	assert.Empty(t, tombstone.Text, "a tombstone is final")
+	assert.Greater(t, tombstone.UpdatedAt, int64(1), "a late edit still marks the row edited")
+	assert.Empty(t, storedHistory(t, chatID, 2).RepliedToText)
+}
+
+func TestUpdateOneTelegramChatHistoryOfAnUnrecordedMessage(t *testing.T) {
+	chatID := newEditTestChat(t)
+
+	unrecorded := newEditTestMessage(chatID, 1, "sent before the bot joined")
+
+	reply := newEditTestMessage(chatID, 2, "really?")
+	reply.ReplyToMessage = unrecorded
+	require.NoError(t, model.SaveOneTelegramChatHistory(reply))
+
+	edited := *unrecorded
+	edited.Text = "edited later"
+	require.NoError(t, model.UpdateOneTelegramChatHistory(&edited))
+
+	assert.Equal(t, 1, countHistories(t, chatID), "an edit never creates rows")
+	assert.Equal(t, "edited later", storedHistory(t, chatID, 2).RepliedToText)
+
+	emptied := *unrecorded
+	emptied.Text = ""
+	require.NoError(t, model.UpdateOneTelegramChatHistory(&emptied))
+
+	assert.Equal(t, 1, countHistories(t, chatID))
+	assert.Empty(t, storedHistory(t, chatID, 2).RepliedToText)
+}
+
+func TestTombstoneTelegramChatHistoriesClearsSeveralMessages(t *testing.T) {
+	chatID := newEditTestChat(t)
+
+	messages := lo.Map(lo.RangeFrom(1, 4), func(id int, _ int) *tgbotapi.Message {
+		return newEditTestMessage(chatID, id, fmt.Sprintf("message %d", id))
+	})
+	for _, message := range messages {
+		require.NoError(t, model.SaveOneTelegramChatHistory(message))
+	}
+
+	reply := newEditTestMessage(chatID, 5, "re: 2")
+	reply.ReplyToMessage = messages[1]
+	require.NoError(t, model.SaveOneTelegramChatHistory(reply))
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	// Duplicates and a message that was never recorded are fine.
+	require.NoError(t, model.TombstoneTelegramChatHistories(chatID, []int64{1, 3, 2, 3, 99}))
+	require.NoError(t, model.TombstoneTelegramChatHistories(chatID, nil))
+
+	for _, messageID := range []int{1, 2, 3} {
+		tombstone := storedHistory(t, chatID, messageID)
+		assert.Empty(t, tombstone.Text)
+		assert.Greater(t, tombstone.UpdatedAt, int64(1))
+	}
+
+	untouched := storedHistory(t, chatID, 4)
+	assert.Equal(t, "message 4", untouched.Text)
+	assert.Equal(t, int64(1), untouched.UpdatedAt)
+
+	replyRow := storedHistory(t, chatID, 5)
+	assert.Equal(t, "re: 2", replyRow.Text)
+	assert.Empty(t, replyRow.RepliedToText)
+
+	assert.Equal(t, 5, countHistories(t, chatID))
+	assert.Equal(t, []int64{4, 5}, windowMessageIDs(t, chatID))
+}
+
+func TestEditOfAQueuedMessageIsWrittenAtOnceButEnrichmentIsNotAnEdit(t *testing.T) {
+	mediaModel, _, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "一隻橘貓", nil }, nil)
+	chatID := newEditTestChat(t)
+
+	message := newMediaTestMessage(chatID, 1)
+	message.Photo = []tgbotapi.PhotoSize{{FileID: "cat.jpg", FileUniqueID: uniqueMediaID(), Width: 800, Height: 600}}
+	message.Caption = "第一版"
+	require.NoError(t, mediaModel.SaveOneTelegramChatHistory(message))
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	edited := *message
+	edited.Caption = "第二版"
+	edited.EditDate = message.Date + 10
+	require.NoError(t, mediaModel.UpdateOneTelegramChatHistory(&edited))
+
+	row := storedHistory(t, chatID, 1)
+	assert.Equal(t, "[photo] 第二版", row.Text)
+	assert.Greater(t, row.UpdatedAt, int64(1))
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	mediaModel.media.start()
+	t.Cleanup(func() { _ = mediaModel.media.stop(context.Background()) })
+
+	require.Eventually(t, func() bool {
+		return storedHistoryText(t, chatID, 1) == "[photo: 一隻橘貓] 第二版"
+	}, 10*time.Second, 50*time.Millisecond)
+	assert.Equal(t, int64(1), storedHistory(t, chatID, 1).UpdatedAt, "media enrichment is not an edit")
+}
+
+func TestMediaEnrichmentNeverRewritesATombstone(t *testing.T) {
+	mediaModel, mock, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "一隻橘貓", nil }, nil)
+	chatID := newEditTestChat(t)
+
+	message := newMediaTestMessage(chatID, 1)
+	message.Photo = []tgbotapi.PhotoSize{{FileID: "cat.jpg", FileUniqueID: uniqueMediaID(), Width: 800, Height: 600}}
+	message.Caption = "removed soon"
+	require.NoError(t, mediaModel.SaveOneTelegramChatHistory(message))
+	require.NoError(t, mediaModel.TombstoneTelegramChatHistories(chatID, []int64{1}))
+
+	mediaModel.media.start()
+	t.Cleanup(func() { _ = mediaModel.media.stop(context.Background()) })
+
+	require.Eventually(t, func() bool {
+		mediaModel.media.mu.Lock()
+		defer mediaModel.media.mu.Unlock()
+
+		return len(mediaModel.media.latest) == 0
+	}, 10*time.Second, 50*time.Millisecond)
+
+	// The job drops its key and writes while holding writeMu, so reading under
+	// it sees the write.
+	mediaModel.media.writeMu.Lock()
+	text := storedHistoryText(t, chatID, 1)
+	mediaModel.media.writeMu.Unlock()
+
+	assert.Positive(t, mock.DescribeMediaCallCount(), "the job ran")
+	assert.Empty(t, text)
+}
+
+// storeHistories records the window messages, each written when it was sent.
+func (f *reuseTestFixture) storeHistories() {
+	f.t.Helper()
+
+	creates := lo.Map(f.histories, func(history *ent.ChatHistories, _ int) *ent.ChatHistoriesCreate {
+		return f.model.ent.ChatHistories.Create().
+			SetChatID(history.ChatID).
+			SetChatType(history.ChatType).
+			SetMessageID(history.MessageID).
+			SetUserID(42).
+			SetFullName(history.FullName).
+			SetText(history.Text).
+			SetChattedAt(history.ChattedAt).
+			SetCreatedAt(history.ChattedAt).
+			SetUpdatedAt(history.ChattedAt)
+	})
+	require.NoError(f.t, f.model.ent.ChatHistories.CreateBulk(creates...).Exec(context.Background()))
+	cleanupMediaChat(f.t, f.chatID)
+}
+
+// reloadHistories reads the window back the way a manual recap does.
+func (f *reuseTestFixture) reloadHistories() {
+	f.t.Helper()
+
+	histories, err := f.model.FindChatHistoriesByTimeBefore(f.chatID, time.Hour)
+	require.NoError(f.t, err)
+
+	f.histories = histories
+}
+
+func (f *reuseTestFixture) edit(messageID int, text string) {
+	f.t.Helper()
+
+	require.NoError(f.t, f.model.UpdateOneTelegramChatHistory(newEditTestMessage(f.chatID, messageID, text)))
+}
+
+func writtenAt(at time.Time) func(*ent.LogChatHistoriesRecapCreate) {
+	return func(create *ent.LogChatHistoriesRecapCreate) { create.SetCreatedAt(at.UnixMilli()) }
+}
+
+func TestSummarizeChatHistoriesReusingRecapsSkipsRecapsOfEditedMessages(t *testing.T) {
+	f := newReuseTestFixture(t)
+	f.storeHistories()
+
+	// Messages 101-115 were sent from 15 to 1 minutes ago.
+	now := time.Now()
+	f.saveRecap(101, 105, "## 舊話題A\n\n- 秘密A [1]("+f.link(103)+")", writtenAt(now.Add(-10*time.Minute)))
+	f.saveRecap(111, 113, "## 舊話題C\n\n- 秘密C [1]("+f.link(112)+")", writtenAt(now.Add(-30*time.Second)))
+	untouched := f.saveRecap(106, 110, "## 舊話題B\n\n- 結論B [1]("+f.link(107)+")", writtenAt(now.Add(-5*time.Minute)))
+
+	f.edit(103, "rewritten")
+	require.NoError(t, f.model.TombstoneTelegramChatHistories(f.chatID, []int64{112}))
+	f.reloadHistories()
+	require.Len(t, f.histories, 14)
+
+	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories)
+	require.NoError(t, err)
+	assert.Equal(t, []string{untouched.ID.String()}, lo.Map(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) string {
+		return candidate.ID.String()
+	}))
+
+	f.openAI.SummarizeChatHistoriesStub = func(_ context.Context, prompt string, _ string) (*goopenai.ChatCompletionResponse, error) {
+		for _, text := range []string{"Zeta sent: rewritten", "message 101", "message 105", "message 111", "message 113", "message 115"} {
+			assert.Contains(t, prompt, text)
+		}
+
+		for _, text := range []string{"message 103", "message 112", "message 107"} {
+			assert.NotContains(t, prompt, text)
+		}
+
+		return completion("## 新話題\n\n- 新結論"), nil
+	}
+	f.openAI.MergeChatHistoriesRecapsStub = func(_ context.Context, parts []string, _ string) (*goopenai.ChatCompletionResponse, error) {
+		joined := strings.Join(parts, "\n")
+		assert.Contains(t, joined, "結論B")
+		assert.NotContains(t, joined, "秘密")
+
+		return completion("## 合併\n\n- 結論B {{tg-ref:1}}\n- 新結論"), nil
+	}
+
+	result := f.summarize()
+
+	assert.Equal(t, 1, f.openAI.SummarizeChatHistoriesCallCount())
+	assert.Equal(t, 1, f.openAI.MergeChatHistoriesRecapsCallCount())
+	require.NotNil(t, result.Reuse)
+	assert.Equal(t, 1, result.Reuse.ReusedRecaps)
+	assert.Equal(t, 9, result.Reuse.SummarizedMessages)
+}
+
+func TestFindReusableRecapCandidatesKeepsRecapsWrittenAfterAnEdit(t *testing.T) {
+	f := newReuseTestFixture(t)
+	f.storeHistories()
+
+	f.edit(103, "rewritten")
+	editedAt := time.UnixMilli(storedHistory(t, f.chatID, 103).UpdatedAt)
+
+	f.saveRecap(101, 105, "## 編輯前", writtenAt(editedAt.Add(-time.Millisecond)))
+	after := f.saveRecap(101, 105, "## 編輯後", writtenAt(editedAt))
+
+	f.reloadHistories()
+
+	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories)
+	require.NoError(t, err)
+	assert.Equal(t, []string{after.ID.String()}, lo.Map(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) string {
+		return candidate.ID.String()
+	}))
+}

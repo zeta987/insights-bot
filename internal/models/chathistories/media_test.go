@@ -290,7 +290,7 @@ func TestMediaEnricherWritesTheLatestEdit(t *testing.T) {
 	edited.EditDate = message.Date + 10
 
 	require.NoError(t, mediaModel.UpdateOneTelegramChatHistory(&edited))
-	require.Equal(t, "[photo] 第一版", storedHistoryText(t, chatID, 1), "the queued job owns the write")
+	require.Equal(t, "[photo] 第二版", storedHistoryText(t, chatID, 1), "the earlier caption must not wait for the queued job")
 
 	mediaModel.media.start()
 	t.Cleanup(func() { _ = mediaModel.media.stop(context.Background()) })
