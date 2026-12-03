@@ -50,7 +50,11 @@
 // The service is off unless TELEGRAM_API_ID, TELEGRAM_API_HASH and the bot
 // token are set; RemoveDeleted then returns its input unchanged. It never
 // blocks or fails bot startup: the session runs in its own goroutine and
-// reconnects with a backoff. It never logs message text, the bot token, the
+// reconnects with a backoff. When a request finds the stored session
+// unusable (a 401 such as AUTH_KEY_UNREGISTERED or SESSION_REVOKED, or
+// AUTH_KEY_DUPLICATED), that call fails open, the connection ends, the
+// session is forgotten and the next connection logs in again after the
+// backoff. It never logs message text, the bot token, the
 // API hash, access hashes or session data.
 package messageverify
 

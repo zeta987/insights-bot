@@ -10,6 +10,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
@@ -234,17 +235,41 @@ func (s *Service) connectOnce(ctx context.Context) error {
 			return err
 		}
 
-		s.publish(client.API())
-		defer s.publish(nil)
-
-		s.logger.Info("the mtproto message verifier is connected and receives no updates", zap.Int64("bot_id", s.botID))
-
-		<-ctx.Done()
-
-		return nil
+		return s.serve(ctx, client.API())
 	})
 
 	// The client has stopped, so it cannot store the session again.
+	s.forgetUnusableSession(err)
+
+	return err
+}
+
+// serve publishes rpc as the connection RemoveDeleted uses until ctx is done
+// or a request through it finds the session unusable. Then serve returns
+// that request's error, so client.Run ends the connection with it and
+// connectOnce forgets the session; the run loop logs in again after its
+// backoff, which matters as bot logins are rate limited. The signal belongs
+// to this connection alone: a late error from an earlier connection never
+// ends a later one.
+func (s *Service) serve(ctx context.Context, rpc rpcClient) error {
+	revoked := make(chan error, 1)
+
+	s.publish(&sessionReporter{rpc: rpc, revoked: revoked})
+	defer s.publish(nil)
+
+	s.logger.Info("the mtproto message verifier is connected and receives no updates", zap.Int64("bot_id", s.botID))
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-revoked:
+		return fmt.Errorf("a request found the mtproto session unusable: %w", err)
+	}
+}
+
+// forgetUnusableSession forgets the stored session when err, which ended a
+// connection, shows that it cannot be used again.
+func (s *Service) forgetUnusableSession(err error) {
 	switch {
 	case errors.Is(err, errWrongAccount):
 		s.logger.Error("the stored mtproto session belongs to another account, forgetting it", zap.Int64("bot_id", s.botID))
@@ -253,8 +278,49 @@ func (s *Service) connectOnce(ctx context.Context) error {
 		s.logger.Warn("the stored mtproto session is no longer valid, logging in again", zap.Error(err))
 		s.forget(s.store.wipeSession)
 	}
+}
 
-	return err
+// sessionReporter passes requests to the rpc of one connection and reports
+// the first error that shows the session is unusable on revoked, without
+// ever blocking. Telegram answers such a request with an RPC error while the
+// connection itself stays up, so nothing else would end it.
+type sessionReporter struct {
+	rpc     rpcClient
+	revoked chan<- error
+}
+
+var _ rpcClient = (*sessionReporter)(nil)
+
+func (r *sessionReporter) report(err error) {
+	if !isSessionRevoked(err) {
+		return
+	}
+
+	select {
+	case r.revoked <- err:
+	default:
+	}
+}
+
+func (r *sessionReporter) ChannelsGetChannels(ctx context.Context, id []tg.InputChannelClass) (tg.MessagesChatsClass, error) {
+	result, err := r.rpc.ChannelsGetChannels(ctx, id)
+	r.report(err)
+
+	return result, err
+}
+
+func (r *sessionReporter) ChannelsGetMessages(ctx context.Context, request *tg.ChannelsGetMessagesRequest) (tg.MessagesMessagesClass, error) {
+	result, err := r.rpc.ChannelsGetMessages(ctx, request)
+	r.report(err)
+
+	return result, err
+}
+
+func (r *sessionReporter) MessagesGetMessages(ctx context.Context, id []tg.InputMessageClass) (tg.MessagesMessagesClass, error) {
+	result, err := r.rpc.MessagesGetMessages(ctx, id)
+	r.report(err)
+
+	return result, err
 }
 
 // logIn logs in with the bot token unless the stored session is logged in
@@ -295,7 +361,9 @@ func (s *Service) forget(wipe func(context.Context) error) {
 }
 
 // isSessionRevoked reports whether err means the auth key of the stored
-// session is no longer usable, so only a new login helps.
+// session is no longer usable, so only a new login helps. It matches
+// AUTH_KEY_DUPLICATED by name, never by its code 406, which other errors
+// such as CHANNEL_PRIVATE share.
 func isSessionRevoked(err error) bool {
 	return errors.Is(err, exchange.ErrKeyFingerprintNotFound) ||
 		auth.IsUnauthorized(err) ||
