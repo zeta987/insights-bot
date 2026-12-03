@@ -495,6 +495,60 @@ func (m *Model) findRecapWindowLocked(chatID int64, before time.Duration) (Recap
 	return RecapWindow{Histories: histories, SnapshotAt: now.UnixMilli()}, nil
 }
 
+// MessageVerifier finds recorded messages that were deleted on Telegram. It
+// has the method of messageverify.Verifier, which implements it; that package
+// imports this one.
+type MessageVerifier interface {
+	// RemoveDeleted returns the histories whose messages still exist, and
+	// tombstones the deleted ones. The returned slice is safe to write a
+	// recap from even with an error.
+	RemoveDeleted(ctx context.Context, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error)
+}
+
+// VerifyRecapWindow leaves out of window the messages verifier reports
+// deleted on Telegram. window was read by FindRecapWindow for chatID and
+// before; call this right after the read, before looking for recaps to reuse
+// or summarizing. A nil verifier keeps every message.
+//
+// Deleted messages are tombstoned, which stamps them after window.SnapshotAt
+// and would keep a recap of window from ever being reused, so the window is
+// read again, once, for a fresh snapshot. Messages that arrived since are not
+// checked. Errors are logged, not returned: when checking fails the window is
+// kept as it is, and when only tombstoning or the second read fails, the
+// deleted messages are left out and the first snapshot is kept.
+func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier, chatID int64, chatType telegram.ChatType, before time.Duration, window RecapWindow) RecapWindow {
+	if verifier == nil || len(window.Histories) == 0 {
+		return window
+	}
+
+	kept, err := verifier.RemoveDeleted(ctx, chatID, chatType, window.Histories)
+	if err != nil {
+		m.logger.Warn("failed to check a recap window for messages deleted on telegram",
+			zap.Int64("chat_id", chatID),
+			zap.String("chat_type", string(chatType)),
+			zap.Error(err),
+		)
+	}
+
+	verified := RecapWindow{Histories: kept, SnapshotAt: window.SnapshotAt}
+	// Without tombstones the deleted messages would be read again.
+	if err != nil || len(kept) >= len(window.Histories) {
+		return verified
+	}
+
+	reread, err := m.FindRecapWindow(chatID, before)
+	if err != nil {
+		m.logger.Warn("failed to read a recap window again after leaving out deleted messages",
+			zap.Int64("chat_id", chatID),
+			zap.Error(err),
+		)
+
+		return verified
+	}
+
+	return reread
+}
+
 func formatFullNameAndUsername(fullName, username string) string {
 	if utf8.RuneCountInString(fullName) >= 10 && username != "" {
 		return username

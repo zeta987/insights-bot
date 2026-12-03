@@ -21,6 +21,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/datastore"
 	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/models/tgchats"
+	"github.com/nekomeowww/insights-bot/internal/services/messageverify"
 	"github.com/nekomeowww/insights-bot/internal/services/recapdelivery"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
@@ -42,6 +43,7 @@ type NewAutoRecapParams struct {
 	Digger        *datastore.AutoRecapTimeCapsuleDigger
 	Config        *configsPkg.Config
 	I18n          *i18n.I18n
+	Verifier      messageverify.Verifier
 }
 
 type AutoRecapService struct {
@@ -50,6 +52,8 @@ type AutoRecapService struct {
 	chathistories *chathistories.Model
 	tgchats       *tgchats.Model
 	i18n          *i18n.I18n
+	// verifier leaves messages deleted on Telegram out of recaps.
+	verifier messageverify.Verifier
 
 	digger  *datastore.AutoRecapTimeCapsuleDigger
 	started bool
@@ -88,6 +92,7 @@ func NewAutoRecapService() func(NewAutoRecapParams) (*AutoRecapService, error) {
 			digger:        params.Digger,
 			Config:        params.Config,
 			i18n:          params.I18n,
+			verifier:      params.Verifier,
 		}
 
 		service.digger.SetHandler(service.sendChatHistoriesRecapTimeCapsuleHandler)
@@ -232,7 +237,9 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	}
 
 	// 獲取聊天歷史
-	window, findErr := m.chathistories.FindRecapWindow(chatID, time.Duration(hours)*time.Hour)
+	windowDuration := time.Duration(hours) * time.Hour
+
+	window, findErr := m.chathistories.FindRecapWindow(chatID, windowDuration)
 	if findErr != nil {
 		m.logger.Error(fmt.Sprintf("failed to find last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),
@@ -242,6 +249,10 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 		)
 		return
 	}
+
+	// Messages deleted on Telegram are left out before anything reads the
+	// window; the verifier keeps to its own time budget.
+	window = m.chathistories.VerifyRecapWindow(context.Background(), m.verifier, chatID, chatType, windowDuration, window)
 
 	histories := window.Histories
 	if len(histories) <= 5 {
