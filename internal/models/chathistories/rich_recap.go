@@ -58,13 +58,48 @@ func runeCountWithinUTF8Bytes(runes []rune, maxBytes int) int {
 	return len(runes)
 }
 
-// Summary labels of the collapsible recap folds, kept together so that a
-// localization pass can replace them in one place.
+// Default summary labels of the collapsible recap folds. They mirror the
+// English locale (modules.telegram.recap.richRecap.folds.*) and only apply
+// to a RichRecapSummary that BuildRichRecapSummary did not produce, so the
+// sections stay folded even then.
 const (
-	richRecapCondensedFoldLabel = "濃縮總結"
-	richRecapDetailedFoldLabel  = "詳細總結"
-	richRecapModelInfoFoldLabel = "模型資訊"
+	richRecapCondensedFoldLabel = "Condensed summary"
+	richRecapDetailedFoldLabel  = "Detailed summary"
+	richRecapModelInfoFoldLabel = "Model info"
 )
+
+// richRecapFoldLabels holds the summary lines of the collapsible folds in
+// the recap's UI language.
+type richRecapFoldLabels struct {
+	condensed string
+	detailed  string
+	modelInfo string
+}
+
+// newRichRecapFoldLabels localizes the fold labels.
+func newRichRecapFoldLabels(locale RecapLocale) richRecapFoldLabels {
+	return richRecapFoldLabels{
+		condensed: locale.T("modules.telegram.recap.richRecap.folds.condensed"),
+		detailed:  locale.T("modules.telegram.recap.richRecap.folds.detailed"),
+		modelInfo: locale.T("modules.telegram.recap.richRecap.folds.modelInfo"),
+	}
+}
+
+// withDefaults fills empty labels with the English defaults: an empty label
+// would leave its section unfolded.
+func (l richRecapFoldLabels) withDefaults() richRecapFoldLabels {
+	if l.condensed == "" {
+		l.condensed = richRecapCondensedFoldLabel
+	}
+	if l.detailed == "" {
+		l.detailed = richRecapDetailedFoldLabel
+	}
+	if l.modelInfo == "" {
+		l.modelInfo = richRecapModelInfoFoldLabel
+	}
+
+	return l
+}
 
 const (
 	richRecapFoldClose      = "\n\n</details>"
@@ -285,12 +320,13 @@ func ResolveRichRecapReferences(
 // <details> element.
 func ComposeRichRecapMessages(summary RichRecapSummary, detailedSummaries []string) []string {
 	packer := richRecapPacker{limit: RichMessageByteLimit}
+	labels := summary.labels.withDefaults()
 
 	packer.add("", summary.intro, true)
-	packer.add(richRecapCondensedFoldLabel, summary.condensed, false)
+	packer.add(labels.condensed, summary.condensed, false)
 	packer.add("", summary.notice, true)
-	packer.add(richRecapDetailedFoldLabel, joinRichMarkdownSummaries(detailedSummaries), false)
-	packer.add(richRecapModelInfoFoldLabel, summary.modelInfo, true)
+	packer.add(labels.detailed, joinRichMarkdownSummaries(detailedSummaries), false)
+	packer.add(labels.modelInfo, summary.modelInfo, true)
 
 	return packer.finish()
 }

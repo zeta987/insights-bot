@@ -1,16 +1,22 @@
 package recap
 
 import (
-	"fmt"
 	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 	"github.com/nekomeowww/xo"
 	"github.com/samber/lo"
 	"go.uber.org/zap"
 )
+
+// subscriptionMessage localizes a private message about the subscription to
+// the group chatID in that group's language.
+func subscriptionMessage(c *tgbot.Context, chatID int64, key string, chatTitle string) string {
+	return c.TForChat(chatID, key, i18n.M{"ChatTitle": tgbot.EscapeHTMLSymbols(chatTitle)})
+}
 
 func (h *CommandHandler) handleSubscribeRecapCommand(c *tgbot.Context) (tgbot.Response, error) {
 	fromID := c.Update.Message.From.ID
@@ -18,11 +24,11 @@ func (h *CommandHandler) handleSubscribeRecapCommand(c *tgbot.Context) (tgbot.Re
 
 	chatType := telegram.ChatType(c.Update.Message.Chat.Type)
 	if !lo.Contains([]telegram.ChatType{telegram.ChatTypeGroup, telegram.ChatTypeSuperGroup}, chatType) {
-		return nil, tgbot.NewMessageError("只有在群组和超级群组内才可以订阅定时的聊天记录回顾哦！").WithReply(c.Update.Message)
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.subscribeRecap.groupsOnly")).WithReply(c.Update.Message)
 	}
 	if c.Bot.IsGroupAnonymousBot(c.Update.Message.From) {
 		return nil, tgbot.
-			NewMessageError("匿名管理员无法订阅定时的聊天记录回顾哦！如果需要订阅定时的聊天记录回顾，必须先将发送角色切换为普通用户然后再试哦。").
+			NewMessageError(c.T("commands.groups.recap.commands.subscribeRecap.anonymousAdmin")).
 			WithReply(c.Update.Message).
 			WithDeleteLater(fromID, chatID)
 	}
@@ -33,18 +39,18 @@ func (h *CommandHandler) handleSubscribeRecapCommand(c *tgbot.Context) (tgbot.Re
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("订阅群组定时聊天回顾时出现问题，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.subscribeRecap.failed")).
 			WithReply(c.Update.Message).
 			WithDeleteLater(fromID, chatID)
 	}
 	if !has {
 		return nil, tgbot.
-			NewMessageError("聊天记录回顾功能在当前群组尚未启用，需要在群组管理员通过 /configure_recap 命令配置功能启用后才可以订阅聊天回顾哦。").
+			NewMessageError(c.T("commands.groups.recap.commands.subscribeRecap.notEnabled")).
 			WithReply(c.Update.Message).
 			WithDeleteLater(fromID, chatID)
 	}
 
-	msg := tgbotapi.NewMessage(fromID, fmt.Sprintf("您已成功订阅群组 <b>%s</b> 的定时聊天回顾！", tgbot.EscapeHTMLSymbols(c.Update.Message.Chat.Title)))
+	msg := tgbotapi.NewMessage(fromID, subscriptionMessage(c, chatID, "commands.groups.recap.commands.subscribeRecap.subscribed", chatTitle))
 	msg.ParseMode = tgbotapi.ModeHTML
 
 	_, err = c.Bot.Send(msg)
@@ -53,7 +59,7 @@ func (h *CommandHandler) handleSubscribeRecapCommand(c *tgbot.Context) (tgbot.Re
 		if err != nil {
 			return nil, tgbot.
 				NewExceptionError(err).
-				WithMessage("订阅群组定时聊天回顾时出现问题，请稍后再试！").
+				WithMessage(c.T("commands.groups.recap.commands.subscribeRecap.failed")).
 				WithReply(c.Update.Message).
 				WithDeleteLater(fromID, chatID)
 		}
@@ -72,15 +78,15 @@ func (h *CommandHandler) handleSubscribeRecapCommand(c *tgbot.Context) (tgbot.Re
 	if hashKeyErr != nil {
 		return nil, tgbot.
 			NewExceptionError(hashKeyErr).
-			WithMessage("订阅群组定时聊天回顾时出现问题，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.subscribeRecap.failed")).
 			WithReply(c.Update.Message).
 			WithDeleteLater(fromID, chatID)
 	}
 
 	if c.Bot.IsCannotInitiateChatWithUserErr(err) {
-		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newSubscribeRecapCommandWhenUserNeverStartedChat(c.Bot, hashKey))
+		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newStartChatGuide(c, "commands.groups.recap.commands.subscribeRecap.neverStartedChat", hashKey))
 	} else if c.Bot.IsBotWasBlockedByTheUserErr(err) {
-		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newSubscribeRecapCommandWhenUserBlockedMessage(c.Bot, hashKey))
+		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newStartChatGuide(c, "commands.groups.recap.commands.subscribeRecap.blocked", hashKey))
 	} else {
 		h.logger.Error("failed to send private message to user",
 			zap.String("message", xo.SprintJSON(msg)),
@@ -92,6 +98,9 @@ func (h *CommandHandler) handleSubscribeRecapCommand(c *tgbot.Context) (tgbot.Re
 	return nil, nil
 }
 
+// handleStartCommandWithRecapSubscription completes a subscription started
+// in a group through the /start link of the guide. The private chat is about
+// that group, so texts use the group's language.
 func (h *CommandHandler) handleStartCommandWithRecapSubscription(c *tgbot.Context) (tgbot.Response, error) {
 	if c.Bot.IsGroupAnonymousBot(c.Update.Message.From) {
 		return nil, nil
@@ -115,7 +124,7 @@ func (h *CommandHandler) handleStartCommandWithRecapSubscription(c *tgbot.Contex
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("订阅群组定时聊天回顾时出现问题，请稍后再试！").
+			WithMessage(c.TForChat(context.ChatID, "commands.groups.recap.commands.subscribeRecap.failed")).
 			WithReply(c.Update.Message)
 	}
 
@@ -125,14 +134,14 @@ func (h *CommandHandler) handleStartCommandWithRecapSubscription(c *tgbot.Contex
 	}
 
 	return c.
-		NewMessage(fmt.Sprintf("您已成功订阅群组 <b>%s</b> 的定时聊天回顾！", tgbot.EscapeHTMLSymbols(context.ChatTitle))).
+		NewMessage(subscriptionMessage(c, context.ChatID, "commands.groups.recap.commands.subscribeRecap.subscribed", context.ChatTitle)).
 		WithParseModeHTML(), nil
 }
 
 func (h *CommandHandler) handleUnsubscribeRecapCommand(c *tgbot.Context) (tgbot.Response, error) {
 	chatType := telegram.ChatType(c.Update.Message.Chat.Type)
 	if !lo.Contains([]telegram.ChatType{telegram.ChatTypeGroup, telegram.ChatTypeSuperGroup}, chatType) {
-		return nil, tgbot.NewMessageError("只有在群组和超级群组内才可以取消订阅定时的聊天记录回顾哦！").WithReply(c.Update.Message)
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.unsubscribeRecap.groupsOnly")).WithReply(c.Update.Message)
 	}
 
 	chatID := c.Update.Message.Chat.ID
@@ -149,14 +158,14 @@ func (h *CommandHandler) handleUnsubscribeRecapCommand(c *tgbot.Context) (tgbot.
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("订阅群组定时聊天回顾时出现问题，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.unsubscribeRecap.failed")).
 			WithReply(c.Update.Message).
 			WithDeleteLater(fromID, chatID)
 	}
 
 	c.Bot.MayRequest(tgbotapi.NewDeleteMessage(chatID, c.Update.Message.MessageID))
 
-	msg := tgbotapi.NewMessage(fromID, fmt.Sprintf("您已成功取消订阅群组 <b>%s</b> 的定时聊天回顾！", tgbot.EscapeHTMLSymbols(chatTitle)))
+	msg := tgbotapi.NewMessage(fromID, subscriptionMessage(c, chatID, "commands.groups.recap.commands.unsubscribeRecap.unsubscribed", chatTitle))
 	msg.ParseMode = tgbotapi.ModeHTML
 
 	_, err = c.Bot.Send(msg)

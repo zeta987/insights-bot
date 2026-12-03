@@ -22,7 +22,9 @@ func (h *Handlers) Handle(c *tgbot.Context) (tgbot.Response, error) {
 	if urlString == "" {
 		return nil, tgbot.
 			NewMessageError(c.T("commands.groups.summarization.commands.smr.noLinksFound.telegram")).
-			WithReply(c.Update.Message)
+			WithReply(c.Update.Message).
+			// The usage example is HTML-escaped markup.
+			WithParseModeHTML()
 	}
 
 	urlString = strings.TrimSpace(urlString)

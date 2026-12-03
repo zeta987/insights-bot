@@ -10,7 +10,9 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/nekomeowww/fo"
+	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/redis"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 	"github.com/nekomeowww/insights-bot/pkg/types/tgchat"
@@ -125,52 +127,15 @@ func (h *CommandHandler) getSubscribeStartCommandContext(hash string) (*privateS
 	return &data, nil
 }
 
-func newRecapCommandWhenUserNeverStartedChat(bot *tgbot.Bot, hashKey string) string {
-	return fmt.Sprintf(""+
-		"抱歉，在给您发送引导您创建聊天回顾的消息时出现了问题，这似乎是因为您<b>从未</b>和本 Bot（@%s） "+
-		"<b>发起过对话</b>导致的。\n\n"+
-		"由于当前群组的聊天回顾功能已经被<b>群组创建者</b>设定为<b>私聊订阅模式</b>，Bot 需要通过私聊的方"+
-		"式向您发送引导您创建聊天回顾的消息，届时，您需要完成以下任一一个操作后方可继续创建聊天回顾：\n"+
-		"1. <b>点击链接</b> https://t.me/%s?start=%s 与 Bot 开始对话就能继续原先的 /recap 命令操作"+
-		"；\n"+
-		"2. 点击 Bot 头像并且开始对话，然后在群组内重新发送 /recap 命令来创建聊天回顾。"+
-		"", bot.Self.UserName, bot.Self.UserName, hashKey)
-}
-
-func newSubscribeRecapCommandWhenUserNeverStartedChat(bot *tgbot.Bot, hashKey string) string {
-	return fmt.Sprintf(""+
-		"抱歉，在为您订阅本群组定时聊天回顾时出现了问题，这似乎是因为您<b>从未</b>和本 Bot（@%s） <b>发起"+
-		"过对话</b>导致的。\n\n"+
-		"订阅群组的聊天回顾需要 Bot 需要有权限通过私聊的方式向您定期发送聊天回顾，届时，您需要完成以下任一一"+
-		"个操作后方可完成订阅：\n"+
-		"1. <b>点击链接</b> https://t.me/%s?start=%s 与 Bot 开始对话；\n"+
-		"2. 点击 Bot 头像并且开始对话，然后在群组内重新发送 /subscribe_recap 命令来订阅本群组的定时聊"+
-		"天回顾。"+
-		"", bot.Self.UserName, bot.Self.UserName, hashKey)
-}
-
-func newRecapCommandWhenUserBlockedMessage(bot *tgbot.Bot, hashKey string) string {
-	return fmt.Sprintf(""+
-		"抱歉，在给您发送引导您创建聊天回顾的消息时出现了问题，这似乎是因为您已将本 Bot（@%s）<b>停用</b>"+
-		"或是添加到了<b>黑名单</b>中导致的。\n\n"+
-		"由于当前群组的聊天回顾功能已经被<b>群组创建者</b>设定为<b>私聊订阅模式</b>，Bot 需要通过私聊的方"+
-		"式向您发送引导您创建聊天回顾的消息，届时，您需要根据下面的提示进行操作：\n"+
-		"1. 将 Bot 从<b>黑名单中移除</b>；\n"+
-		"2. <b>点击链接</b> https://t.me/%s?start=%s 继续创建聊天回顾，或是在群组内重新发送 /recap "+
-		"命令来创建聊天回顾。"+
-		"", bot.Self.UserName, bot.Self.UserName, hashKey)
-}
-
-func newSubscribeRecapCommandWhenUserBlockedMessage(bot *tgbot.Bot, hashKey string) string {
-	return fmt.Sprintf(""+
-		"抱歉，在为您订阅本群组定时聊天回顾时出现了问题，这似乎是因为您已将本 Bot（@%s）<b>停用</b>或是添加"+
-		"到了<b>黑名单</b>中导致的。\n\n"+
-		"订阅群组的聊天回顾需要 Bot 需要有权限通过私聊的方式向您定期发送聊天回顾，届时，您需要根据下面的提示"+
-		"进行操作：\n"+
-		"1. 将 Bot 从<b>黑名单中移除</b>；\n"+
-		"2. <b>点击链接</b> https://t.me/%s?start=%s 继续订阅本群组的定时聊天回顾操作，或是在群组内重新"+
-		"发送 /subscribe_recap 命令来订阅本群组的定时聊天回顾。"+
-		"", bot.Self.UserName, bot.Self.UserName, hashKey)
+// newStartChatGuide localizes, in the language of c, the guide posted in a
+// group when the bot cannot message a user privately because the user never
+// started a chat with it or blocked it. key selects the guide, and the link
+// in it resumes the command through /start hashKey.
+func newStartChatGuide(c *tgbot.Context, key string, hashKey string) string {
+	return c.T(key, i18n.M{
+		"Username": c.Bot.Self.UserName,
+		"HashKey":  hashKey,
+	})
 }
 
 func (h *CommandHandler) handleUserNeverStartedChatOrBlockedErr(c *tgbot.Context, chatID int64, _ string, message string) (tgbot.Response, error) {
@@ -194,7 +159,7 @@ func (h *CommandHandler) handleUserNeverStartedChatOrBlockedErr(c *tgbot.Context
 func (h *CommandHandler) handleRecapCommand(c *tgbot.Context) (tgbot.Response, error) {
 	chatType := telegram.ChatType(c.Update.Message.Chat.Type)
 	if !lo.Contains([]telegram.ChatType{telegram.ChatTypeGroup, telegram.ChatTypeSuperGroup}, chatType) {
-		return nil, tgbot.NewMessageError("只有在群组和超级群组内才可以创建聊天记录回顾哦！").WithReply(c.Update.Message)
+		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.recap.groupsOnly")).WithReply(c.Update.Message)
 	}
 
 	chatID := c.Update.Message.Chat.ID
@@ -204,12 +169,12 @@ func (h *CommandHandler) handleRecapCommand(c *tgbot.Context) (tgbot.Response, e
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("聊天记录回顾生成失败，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.recap.failed")).
 			WithReply(c.Update.Message)
 	}
 	if !has {
 		return nil, tgbot.
-			NewMessageError("聊天记录回顾功能在当前群组尚未启用，需要在群组管理员通过 /configure_recap 命令配置功能启用后才可以创建聊天回顾哦。").
+			NewMessageError(c.T("commands.groups.recap.commands.recap.notEnabled")).
 			WithReply(c.Update.Message)
 	}
 
@@ -217,7 +182,7 @@ func (h *CommandHandler) handleRecapCommand(c *tgbot.Context) (tgbot.Response, e
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("聊天记录回顾生成失败，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.recap.failed")).
 			WithReply(c.Update.Message)
 	}
 	if options != nil && tgchat.AutoRecapSendMode(options.AutoRecapSendMode) == tgchat.AutoRecapSendModeOnlyPrivateSubscriptions {
@@ -231,8 +196,13 @@ func (h *CommandHandler) handleRecapCommand(c *tgbot.Context) (tgbot.Response, e
 		h.logger.Error("failed to check rate limit for command /recap", zap.Error(err))
 	}
 	if !ok {
+		locale := chathistories.NewRecapLocale(c.I18n, c.Language())
+
 		return nil, tgbot.
-			NewMessageError(fmt.Sprintf("很抱歉，您的操作触发了我们的限制机制，为了保证系统的可用性，本命令每最多 %d 分钟最多使用一次，请您耐心等待 %d 分钟后再试，感谢您的理解和支持。", perSeconds, lo.Ternary(ttl/time.Minute <= 1, 1, ttl/time.Minute))).
+			NewMessageError(c.T("commands.groups.recap.commands.recap.rateLimited", i18n.M{
+				"Interval": locale.MinuteCount(wholeMinutes(perSeconds)),
+				"Wait":     locale.MinuteCount(wholeMinutes(ttl)),
+			})).
 			WithReply(c.Update.Message)
 	}
 
@@ -240,13 +210,19 @@ func (h *CommandHandler) handleRecapCommand(c *tgbot.Context) (tgbot.Response, e
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("聊天记录回顾生成失败，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.recap.failed")).
 			WithReply(c.Update.Message)
 	}
 
 	return c.
-		NewMessageReplyTo("请问您要为过去几个小时内的聊天创建回顾呢？", c.Update.Message.MessageID).
+		NewMessageReplyTo(c.T("commands.groups.recap.commands.recap.selectHours"), c.Update.Message.MessageID).
 		WithReplyMarkup(inlineKeyboardButtons), nil
+}
+
+// wholeMinutes rounds duration down to whole minutes, at least one, for
+// rate limit messages.
+func wholeMinutes(duration time.Duration) int64 {
+	return max(int64(duration/time.Minute), 1)
 }
 
 // handleRecapCommandForPrivateSubscriptionsMode handles the private subscription mode for recap command
@@ -256,20 +232,23 @@ func (h *CommandHandler) handleRecapCommandForPrivateSubscriptionsMode(c *tgbot.
 
 	if c.Bot.IsGroupAnonymousBot(c.Update.Message.From) {
 		return nil, tgbot.
-			NewMessageError("匿名管理员无法在设定为私聊回顾模式的群组内请求创建聊天记录回顾哦！如果需要创建聊天记录回顾，必须先将发送角色切换为普通用户然后再试哦。").
+			NewMessageError(c.T("commands.groups.recap.commands.recap.anonymousAdminInPrivateMode")).
 			WithReply(c.Update.Message).
 			WithDeleteLater(fromID, chatID)
 	}
 
 	chatTitle := c.Update.Message.Chat.Title
-	msg := tgbotapi.NewMessage(fromID, fmt.Sprintf("您正在请求为群组 <b>%s</b> 创建聊天回顾。\n请问您要为过去几个小时内的聊天创建回顾呢？", tgbot.EscapeHTMLSymbols(c.Update.Message.Chat.Title)))
+	// The private chat is about the group, so it uses the group's language.
+	msg := tgbotapi.NewMessage(fromID, c.TForChat(chatID, "commands.groups.recap.commands.recap.selectHoursForGroup", i18n.M{
+		"ChatTitle": tgbot.EscapeHTMLSymbols(chatTitle),
+	}))
 	msg.ParseMode = tgbotapi.ModeHTML
 
 	inlineKeyboardButtons, err := newRecapSelectHoursInlineKeyboardButtons(c, chatID, chatTitle, tgchat.AutoRecapSendModeOnlyPrivateSubscriptions)
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("聊天记录回顾生成失败，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.recap.failed")).
 			WithReply(c.Update.Message)
 	}
 
@@ -291,14 +270,14 @@ func (h *CommandHandler) handleRecapCommandForPrivateSubscriptionsMode(c *tgbot.
 	if hashKeyErr != nil {
 		return nil, tgbot.
 			NewExceptionError(hashKeyErr).
-			WithMessage("聊天记录回顾生成失败，请稍后再试！").
+			WithMessage(c.T("commands.groups.recap.commands.recap.failed")).
 			WithReply(c.Update.Message)
 	}
 
 	if c.Bot.IsCannotInitiateChatWithUserErr(err) {
-		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newRecapCommandWhenUserNeverStartedChat(c.Bot, hashKey))
+		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newStartChatGuide(c, "commands.groups.recap.commands.recap.neverStartedChat", hashKey))
 	} else if c.Bot.IsBotWasBlockedByTheUserErr(err) {
-		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newRecapCommandWhenUserBlockedMessage(c.Bot, hashKey))
+		return h.handleUserNeverStartedChatOrBlockedErr(c, chatID, chatTitle, newStartChatGuide(c, "commands.groups.recap.commands.recap.blocked", hashKey))
 	} else {
 		h.logger.Error("failed to send private message to user",
 			zap.String("message", xo.SprintJSON(msg)),
@@ -310,7 +289,9 @@ func (h *CommandHandler) handleRecapCommandForPrivateSubscriptionsMode(c *tgbot.
 	return nil, nil
 }
 
-// handleStartCommandWithPrivateSubscriptionsRecap handles start command with private recap subscription
+// handleStartCommandWithPrivateSubscriptionsRecap handles start command with private recap subscription.
+// The private chat is about the group in the stored context, so texts use
+// the group's language.
 func (h *CommandHandler) handleStartCommandWithPrivateSubscriptionsRecap(c *tgbot.Context) (tgbot.Response, error) {
 	args := strings.Split(c.Update.Message.CommandArguments(), " ")
 	if len(args) != 1 {
@@ -330,7 +311,7 @@ func (h *CommandHandler) handleStartCommandWithPrivateSubscriptionsRecap(c *tgbo
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).
-			WithMessage("聊天记录回顾生成失败，请稍后再试！").
+			WithMessage(c.TForChat(context.ChatID, "commands.groups.recap.commands.recap.failed")).
 			WithReply(c.Update.Message)
 	}
 
@@ -340,7 +321,9 @@ func (h *CommandHandler) handleStartCommandWithPrivateSubscriptionsRecap(c *tgbo
 	}
 
 	return c.
-		NewMessageReplyTo(fmt.Sprintf("您正在请求为群组 <b>%s</b> 创建聊天回顾。\n请问您要为过去几个小时内的聊天创建回顾呢？", tgbot.EscapeHTMLSymbols(context.ChatTitle)), c.Update.Message.MessageID).
+		NewMessageReplyTo(c.TForChat(context.ChatID, "commands.groups.recap.commands.recap.selectHoursForGroup", i18n.M{
+			"ChatTitle": tgbot.EscapeHTMLSymbols(context.ChatTitle),
+		}), c.Update.Message.MessageID).
 		WithReplyMarkup(inlineKeyboardButtons).
 		WithParseModeHTML(), nil
 }

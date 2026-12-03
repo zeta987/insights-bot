@@ -180,10 +180,10 @@ func TestComposeRichRecapMessagesFoldsEverySectionInOrder(t *testing.T) {
 
 	require.Equal(t, []string{strings.Join([]string{
 		"# 【測試群】聊天回顧\n\n_自動產生_",
-		"<details><summary>濃縮總結</summary>\n\n濃縮摘要 ✨\n\n</details>",
+		richRecapFold(richRecapCondensedFoldLabel, "濃縮摘要 ✨"),
 		"> 💡 一般群組提示",
-		"<details><summary>詳細總結</summary>\n\n## 主題\n\n詳細內容 [1](https://t.me/c/123/456)\n\n</details>",
-		"<details><summary>模型資訊</summary>\n\n- 濃縮總結：condensedModel\n\n</details>",
+		richRecapFold(richRecapDetailedFoldLabel, "## 主題\n\n詳細內容 [1](https://t.me/c/123/456)"),
+		richRecapFold(richRecapModelInfoFoldLabel, "- 濃縮總結：condensedModel"),
 	}, "\n\n")}, messages)
 }
 
@@ -198,7 +198,7 @@ func TestComposeRichRecapMessagesSplitsAtMarkdownBlockBoundaries(t *testing.T) {
 	require.Len(t, messages, 2)
 	requireValidRichRecapMessages(t, messages)
 	for _, message := range messages {
-		require.Equal(t, 1, strings.Count(message, "<details><summary>詳細總結</summary>"))
+		require.Equal(t, 1, strings.Count(message, richRecapFoldOpen(richRecapDetailedFoldLabel)))
 	}
 	require.Contains(t, messages[0], "Condensed summary")
 	require.Contains(t, messages[0], "## Topic A")
@@ -218,7 +218,7 @@ func TestComposeRichRecapMessagesCountsUnicodeCharacters(t *testing.T) {
 	require.Len(t, messages, 2)
 	requireValidRichRecapMessages(t, messages)
 	for _, message := range messages {
-		require.Equal(t, 1, strings.Count(message, "<details><summary>詳細總結</summary>"))
+		require.Equal(t, 1, strings.Count(message, richRecapFoldOpen(richRecapDetailedFoldLabel)))
 	}
 }
 
@@ -277,9 +277,9 @@ func TestComposeRichRecapMessagesPutsModelInfoOnlyAtEndOfLastPart(t *testing.T) 
 
 	require.Len(t, messages, 2)
 	requireValidRichRecapMessages(t, messages)
-	require.NotContains(t, messages[0], "模型資訊")
+	require.NotContains(t, messages[0], richRecapModelInfoFoldLabel)
 	require.True(t, strings.HasSuffix(messages[1], "\n\n"+richRecapFold(richRecapModelInfoFoldLabel, modelInfo)), messages[1])
-	require.Equal(t, 1, strings.Count(messages[1], "<summary>模型資訊</summary>"))
+	require.Equal(t, 1, strings.Count(messages[1], "<summary>"+richRecapModelInfoFoldLabel+"</summary>"))
 	require.True(t, strings.HasPrefix(messages[1], richRecapFoldOpen(richRecapDetailedFoldLabel)+"## Topic B"), messages[1])
 }
 
@@ -300,7 +300,7 @@ func TestComposeRichRecapMessagesMovesModelInfoToOwnMessageWhenLastPartIsFull(t 
 	messages = ComposeRichRecapMessages(summary, []string{fitting + "a"})
 	require.Len(t, messages, 2)
 	requireValidRichRecapMessages(t, messages)
-	require.NotContains(t, messages[0], "模型資訊")
+	require.NotContains(t, messages[0], richRecapModelInfoFoldLabel)
 	require.Equal(t, modelInfoFold, messages[1])
 }
 
@@ -315,7 +315,7 @@ func TestComposeRichRecapMessagesWithoutDetailedSummary(t *testing.T) {
 			richRecapFold(richRecapCondensedFoldLabel, "濃縮摘要") + "\n\n" +
 			richRecapFold(richRecapModelInfoFoldLabel, "- 濃縮總結：condensedModel"),
 	}, messages)
-	require.NotContains(t, messages[0], "詳細總結")
+	require.NotContains(t, messages[0], richRecapDetailedFoldLabel)
 }
 
 func TestComposeRichRecapMessagesSplitsOversizedCondensedFoldIntoCompleteFolds(t *testing.T) {
@@ -349,7 +349,7 @@ func TestComposeRichRecapMessagesSplitsSingleOversizedCondensedBlock(t *testing.
 	require.Len(t, messages, 2)
 	requireValidRichRecapMessages(t, messages)
 	for _, message := range messages {
-		require.Equal(t, 1, strings.Count(message, "<details><summary>濃縮總結</summary>"))
+		require.Equal(t, 1, strings.Count(message, richRecapFoldOpen(richRecapCondensedFoldLabel)))
 	}
 
 	require.Equal(t, RichMessageByteLimit/3+100, strings.Count(strings.Join(messages, ""), "界"))
@@ -383,7 +383,7 @@ func TestComposeRichRecapMessagesKeepsEveryBlockOfLongCJKRecap(t *testing.T) {
 	requireValidRichRecapMessages(t, messages)
 
 	for _, message := range messages {
-		require.Equal(t, 1, strings.Count(message, "<details><summary>詳細總結</summary>"))
+		require.Equal(t, 1, strings.Count(message, richRecapFoldOpen(richRecapDetailedFoldLabel)))
 	}
 
 	joined := strings.Join(messages, "\n")

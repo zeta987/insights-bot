@@ -7,11 +7,16 @@ import (
 	"time"
 
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 )
 
 var condensedSummaryLabelPattern = regexp.MustCompile(`(?i)^\s*(?:\*\*)?(?:濃縮總結|浓缩总结)(?:\*\*)?\s*[：:]?\s*(?:🤖(?:️)?\s*)?`)
 
 type RichRecapSummaryConfig struct {
+	// Locale is the UI language of the application-written parts of the
+	// recap. The model-written condensed and detailed summaries are not
+	// translated.
+	Locale                RecapLocale
 	Title                 string
 	Hours                 int
 	Automatic             bool
@@ -26,21 +31,27 @@ type RichRecapSummaryConfig struct {
 	RecapReuse *RecapReuse
 }
 
-func richRecapHeading(title string) string {
+func richRecapHeading(locale RecapLocale, title string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return "# 聊天回顧"
+		return "# " + locale.T("modules.telegram.recap.richRecap.headingUntitled")
 	}
+
+	// A title already wrapped in 【】 is not wrapped twice by locales whose
+	// heading adds the brackets.
 	if strings.HasPrefix(title, "【") && strings.HasSuffix(title, "】") {
-		return "# " + EscapeRichMarkdownText(title) + "聊天回顧"
+		if inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(title, "【"), "】")); inner != "" {
+			title = inner
+		}
 	}
-	return "# 【" + EscapeRichMarkdownText(title) + "】聊天回顧"
+
+	return "# " + locale.T("modules.telegram.recap.richRecap.heading", i18n.M{"Title": EscapeRichMarkdownText(title)})
 }
 
-func richRecapUserMention(name string, userID int64) string {
+func richRecapUserMention(locale RecapLocale, name string, userID int64) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = "未知用戶"
+		name = locale.T("modules.telegram.recap.richRecap.unknownUser")
 	}
 	escapedName := EscapeRichMarkdownText(name)
 	if userID <= 0 {
@@ -50,21 +61,26 @@ func richRecapUserMention(name string, userID int64) string {
 }
 
 func richRecapMetadata(config RichRecapSummaryConfig) string {
+	locale := config.Locale
+
 	if config.Automatic {
 		if config.Hours > 0 {
-			return fmt.Sprintf("_自動產生 **%d 小時**總結_", config.Hours)
+			return "_" + locale.T("modules.telegram.recap.richRecap.automaticWithHours", i18n.M{"Hours": config.Hours}) + "_"
 		}
-		return "_自動產生_"
+
+		return "_" + locale.T("modules.telegram.recap.richRecap.automatic") + "_"
 	}
 
 	if strings.TrimSpace(config.InitiatorName) == "" && config.InitiatorUserID <= 0 {
 		return ""
 	}
-	initiator := richRecapUserMention(config.InitiatorName, config.InitiatorUserID)
+
+	initiator := richRecapUserMention(locale, config.InitiatorName, config.InitiatorUserID)
 	if config.Hours > 0 {
-		return fmt.Sprintf("_用戶 %s 發起 **%d 小時**總結_", initiator, config.Hours)
+		return "_" + locale.T("modules.telegram.recap.richRecap.requestedByWithHours", i18n.M{"Initiator": initiator, "Hours": config.Hours}) + "_"
 	}
-	return fmt.Sprintf("_由用戶 %s 發起_", initiator)
+
+	return "_" + locale.T("modules.telegram.recap.richRecap.requestedBy", i18n.M{"Initiator": initiator}) + "_"
 }
 
 func cleanCondensedSummaryForDisplay(summary string) string {
@@ -108,30 +124,36 @@ type RichRecapSummary struct {
 	notice string
 	// modelInfo lists the models behind the recap and any reused recaps.
 	modelInfo string
+	// labels are the localized summary lines of the folds.
+	labels richRecapFoldLabels
 }
 
 // BuildRichRecapSummary renders the parts of a recap that surround the
-// detailed summary. Model-authored text is sanitized here, before
-// ComposeRichRecapMessages wraps it in folds.
+// detailed summary in config.Locale. Model-authored text is sanitized here,
+// before ComposeRichRecapMessages wraps it in folds.
 func BuildRichRecapSummary(config RichRecapSummaryConfig) RichRecapSummary {
-	intro := []string{richRecapHeading(config.Title)}
+	locale := config.Locale
+
+	intro := []string{richRecapHeading(locale, config.Title)}
 	if metadata := richRecapMetadata(config); metadata != "" {
 		intro = append(intro, metadata)
 	}
 	if strings.TrimSpace(config.SubscriptionChatTitle) != "" {
-		intro = append(intro, "> 📬 這是您訂閱的 **"+
-			EscapeRichMarkdownText(config.SubscriptionChatTitle)+"** 群組定時聊天回顧。")
+		intro = append(intro, "> 📬 "+locale.T("modules.telegram.recap.richRecap.subscriptionNotice", i18n.M{
+			"ChatTitle": EscapeRichMarkdownText(config.SubscriptionChatTitle),
+		}))
 	}
 
 	summary := RichRecapSummary{
 		intro:     strings.Join(intro, "\n\n"),
 		condensed: SanitizeCondensedRecapMarkdown(cleanCondensedSummaryForDisplay(config.CondensedSummary)),
-		modelInfo: BuildRichRecapModelInfo(config.CondensedTrace, config.RecapTrace),
+		modelInfo: BuildRichRecapModelInfo(locale, config.CondensedTrace, config.RecapTrace),
+		labels:    newRichRecapFoldLabels(locale),
 	}
 	if config.GeneralGroupNotice {
-		summary.notice = "> 💡 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。"
+		summary.notice = "> 💡 " + locale.T("modules.telegram.recap.richRecap.generalGroupNotice")
 	}
-	if reuseLine := richRecapReuseLine(config.RecapReuse); reuseLine != "" {
+	if reuseLine := richRecapReuseLine(locale, config.RecapReuse); reuseLine != "" {
 		summary.modelInfo += "\n" + reuseLine
 	}
 
@@ -140,34 +162,34 @@ func BuildRichRecapSummary(config RichRecapSummaryConfig) RichRecapSummary {
 
 // richRecapReuseLine reports how many earlier recaps were merged, how long
 // ago the newest of them ended, and how many messages were summarized anew.
-func richRecapReuseLine(reuse *RecapReuse) string {
+func richRecapReuseLine(locale RecapLocale, reuse *RecapReuse) string {
 	if reuse == nil || reuse.ReusedRecaps <= 0 {
 		return ""
 	}
 
-	summarized := "沒有其他訊息需要摘要"
+	summarized := locale.T("modules.telegram.recap.richRecap.reuse.nothingToSummarize")
 	if reuse.SummarizedMessages > 0 {
-		summarized = fmt.Sprintf("另摘要 %d 則訊息", reuse.SummarizedMessages)
+		summarized = locale.T("modules.telegram.recap.richRecap.reuse.summarized", i18n.M{"Count": reuse.SummarizedMessages})
 	}
 
-	return fmt.Sprintf("- 沿用回顧：%d 份（最近一份涵蓋到%s），%s",
-		reuse.ReusedRecaps,
-		formatRecapReuseAge(reuse.LastReusedMessageAge),
-		summarized,
-	)
+	return "- " + locale.T("modules.telegram.recap.richRecap.reuse.line", i18n.M{
+		"Count":      reuse.ReusedRecaps,
+		"Age":        formatRecapReuseAge(locale, reuse.LastReusedMessageAge),
+		"Summarized": summarized,
+	})
 }
 
-func formatRecapReuseAge(age time.Duration) string {
+func formatRecapReuseAge(locale RecapLocale, age time.Duration) string {
 	minutes := int(age / time.Minute)
 
 	switch {
 	case minutes < 1:
-		return "剛剛"
+		return locale.T("modules.telegram.recap.richRecap.reuse.justNow")
 	case minutes < 60:
-		return fmt.Sprintf(" %d 分鐘前", minutes)
+		return locale.T("modules.telegram.recap.richRecap.reuse.minutesAgo", i18n.M{"Minutes": minutes})
 	case minutes%60 == 0:
-		return fmt.Sprintf(" %d 小時前", minutes/60)
+		return locale.T("modules.telegram.recap.richRecap.reuse.hoursAgo", i18n.M{"Hours": minutes / 60})
 	default:
-		return fmt.Sprintf(" %d 小時 %d 分前", minutes/60, minutes%60)
+		return locale.T("modules.telegram.recap.richRecap.reuse.hoursMinutesAgo", i18n.M{"Hours": minutes / 60, "Minutes": minutes % 60})
 	}
 }

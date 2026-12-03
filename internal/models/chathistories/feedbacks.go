@@ -135,10 +135,11 @@ func (m *Model) NewFeedbackRecapsLmaoButton(bot *tgbot.Bot, chatID int64, logID 
 }
 
 // NewUnsubscribeRecapInlineKeyboardMarkup builds the keyboard of a recap
-// delivered to a private subscriber: a single button that unsubscribes fromID
-// from the automatic recaps of chatID. The reaction buttons above stay
-// available so that recaps sent before they were removed keep working.
-func (m *Model) NewUnsubscribeRecapInlineKeyboardMarkup(bot *tgbot.Bot, chatID int64, chatTitle string, fromID int64) (tgbotapi.InlineKeyboardMarkup, error) {
+// delivered to a private subscriber: a single button, labeled in locale, that
+// unsubscribes fromID from the automatic recaps of chatID. The reaction
+// buttons above stay available so that recaps sent before they were removed
+// keep working.
+func (m *Model) NewUnsubscribeRecapInlineKeyboardMarkup(bot *tgbot.Bot, chatID int64, chatTitle string, fromID int64, locale RecapLocale) (tgbotapi.InlineKeyboardMarkup, error) {
 	buttonData, err := bot.AssignOneCallbackQueryData("recap/unsubscribe_recap", recap.UnsubscribeRecapActionData{
 		ChatID:    chatID,
 		ChatTitle: chatTitle,
@@ -149,6 +150,6 @@ func (m *Model) NewUnsubscribeRecapInlineKeyboardMarkup(bot *tgbot.Bot, chatID i
 	}
 
 	return tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("取消订阅", buttonData)),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.T("modules.telegram.recap.unsubscribeButton"), buttonData)),
 	), nil
 }

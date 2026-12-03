@@ -3,7 +3,6 @@ package recap
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -12,10 +11,12 @@ import (
 	"go.uber.org/fx"
 	"go.uber.org/zap"
 
+	"github.com/nekomeowww/insights-bot/ent"
 	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/models/tgchats"
 	"github.com/nekomeowww/insights-bot/internal/services/recapdelivery"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/logger"
 	"github.com/nekomeowww/insights-bot/pkg/types/bot/handlers/recap"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
@@ -47,7 +48,7 @@ func NewCallbackQueryHandler() func(NewCallbackQueryHandlerParams) *CallbackQuer
 }
 
 func shouldSkipCallbackQueryHandlingByCheckingActionData[
-	D recap.ConfigureRecapToggleActionData | recap.ConfigureRecapAssignModeActionData | recap.ConfigureRecapCompleteActionData | recap.ConfigureAutoRecapRatesPerDayActionData,
+	D recap.ConfigureRecapToggleActionData | recap.ConfigureRecapAssignModeActionData | recap.ConfigureRecapCompleteActionData | recap.ConfigureAutoRecapRatesPerDayActionData | recap.ConfigureRecapLanguageActionData,
 ](c *tgbot.Context, actionData D, chatID, fromID int64) bool {
 	var actionDataChatID int64
 	var actionDataFromID int64
@@ -63,6 +64,9 @@ func shouldSkipCallbackQueryHandlingByCheckingActionData[
 		actionDataChatID = val.ChatID
 		actionDataFromID = val.FromID
 	case recap.ConfigureAutoRecapRatesPerDayActionData:
+		actionDataChatID = val.ChatID
+		actionDataFromID = val.FromID
+	case recap.ConfigureRecapLanguageActionData:
 		actionDataChatID = val.ChatID
 		actionDataFromID = val.FromID
 	}
@@ -92,244 +96,165 @@ func shouldSkipCallbackQueryHandlingByCheckingActionData[
 	return false
 }
 
+// currentKeyboard returns the inline keyboard of msg, or an empty one.
+func currentKeyboard(msg *tgbotapi.Message) tgbotapi.InlineKeyboardMarkup {
+	if msg == nil || msg.ReplyMarkup == nil {
+		return tgbotapi.NewInlineKeyboardMarkup()
+	}
+
+	return tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...)
+}
+
+// withConfigureMenu makes e edit the /configure_recap menu in msg, the
+// message of the callback query, so that it shows the instruction and the
+// localized failure under failureKey.
+func withConfigureMenu(c *tgbot.Context, msg *tgbotapi.Message, e tgbot.ExceptionError, failureKey string) tgbot.ExceptionError {
+	return e.
+		WithMessage(configureRecapText(c, c.T(failureKey))).
+		WithEdit(msg).
+		WithReplyMarkup(currentKeyboard(msg))
+}
+
+// configureRefusal turns an error of a permission check in a configure
+// callback into the handler error: taps from members who are not
+// administrators are skipped without a message, other refusals are
+// explained in the menu, and anything else is reported as an exception.
+func (h *CallbackQueryHandler) configureRefusal(c *tgbot.Context, msg *tgbotapi.Message, err error) error {
+	if errors.Is(err, errAdministratorPermissionRequired) {
+		h.logger.Debug("action skipped, callback query is not from an admin or creator",
+			zap.Int64("from_id", c.Update.CallbackQuery.From.ID),
+			zap.Int64("chat_id", msg.Chat.ID),
+			zap.Error(err),
+		)
+
+		return nil
+	}
+	if errors.Is(err, errOperationCanNotBeDone) {
+		return tgbot.
+			NewMessageError(configureRecapText(c, permissionErrorMessage(c, err))).
+			WithEdit(msg).
+			WithParseModeHTML().
+			WithReplyMarkup(currentKeyboard(msg))
+	}
+
+	return withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
+}
+
+// editConfigureMenu re-renders the /configure_recap menu in msg with the
+// current settings and statusLine under the instruction.
+func (h *CallbackQueryHandler) editConfigureMenu(c *tgbot.Context, msg *tgbotapi.Message, fromID int64, statusLine string) (tgbot.Response, error) {
+	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, msg.Chat.ID, msg.Chat.Title, fromID, statusLine)
+	if err != nil {
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.unavailable")
+	}
+
+	return c.NewEditMessageTextAndReplyMarkup(msg.MessageID, text, markup).WithParseModeHTML(), nil
+}
+
 func (h *CallbackQueryHandler) handleCallbackQueryToggle(c *tgbot.Context) (tgbot.Response, error) {
+	answer := newCallbackAnswer(c)
+	defer answer.send()
+
 	msg := c.Update.CallbackQuery.Message
-
-	generalErrorMessage := configureRecapGeneralInstructionMessage + "\n\n" + "应用聊天记录回顾功能的配置时出现了问题，请稍后再试！"
-
-	fromID := c.Update.CallbackQuery.From.ID
+	from := c.Update.CallbackQuery.From
 	chatID := msg.Chat.ID
 	chatTitle := msg.Chat.Title
-	chatType := msg.Chat.Type
-	messageID := msg.MessageID
+	chatType := telegram.ChatType(msg.Chat.Type)
 
 	var actionData recap.ConfigureRecapToggleActionData
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
 	}
-
-	shouldSkip := shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, fromID)
-	if shouldSkip {
+	if shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, from.ID) {
 		return nil, nil
 	}
 
 	// check whether the actor is admin or creator, and whether the bot is admin
-	err = checkToggle(c, chatID, c.Update.CallbackQuery.From)
+	err = checkToggle(c.Bot, chatID, chatType, from)
 	if err != nil {
-		if errors.Is(err, errAdministratorPermissionRequired) {
-			h.logger.Debug("action, skipped, callback query is not from an admin or creator",
-				zap.Int64("from_id", fromID),
-				zap.Int64("chat_id", chatID),
-				zap.String("permission_check_result", err.Error()),
-			)
+		return nil, h.configureRefusal(c, msg, err)
+	}
 
-			return nil, nil
-		}
-		if errors.Is(err, errOperationCanNotBeDone) {
-			return nil, tgbot.
-				NewMessageError(configureRecapGeneralInstructionMessage + "\n\n" + err.Error()).
-				WithEdit(msg).
-				WithParseModeHTML().
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+	if !actionData.Status {
+		err = h.tgchats.DisableChatHistoriesRecapForGroups(chatID, chatType, chatTitle)
+		if err != nil {
+			return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.disableFailed")
 		}
 
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return h.editConfigureMenu(c, msg, from.ID, c.T("commands.groups.recap.commands.configureRecap.status.recapOff"))
+	}
+
+	err = h.tgchats.EnableChatHistoriesRecapForGroups(chatID, chatType, chatTitle)
+	if err != nil {
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.enableFailed")
 	}
 
 	options, err := h.tgchats.FindOneRecapsOption(chatID)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾功能，请稍后再试！").
-			WithEdit(c.Update.Message).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.enableFailed")
+	}
+	if options == nil {
+		// Groups that never changed a recap setting have no options yet.
+		options = &ent.TelegramChatRecapsOptions{AutoRecapRatesPerDay: defaultAutoRecapRatesPerDay}
 	}
 
-	if actionData.Status {
-		errMessage := configureRecapGeneralInstructionMessage + "\n\n" + "聊天记录回顾功能开启失败，请稍后再试！"
-
-		err = h.tgchats.EnableChatHistoriesRecapForGroups(chatID, telegram.ChatType(chatType), chatTitle)
-		if err != nil {
-			return nil, tgbot.
-				NewExceptionError(err).
-				WithMessage(errMessage).
-				WithEdit(msg).
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-
-		err = h.tgchats.QueueOneSendChatHistoriesRecapTaskForChatID(chatID, options)
-		if err != nil {
-			return nil, tgbot.
-				NewExceptionError(err).
-				WithMessage(errMessage).
-				WithEdit(msg).
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-	} else {
-		errMessage := configureRecapGeneralInstructionMessage + "\n\n" + "聊天记录回顾功能关闭失败，请稍后再试！"
-
-		err = h.tgchats.DisableChatHistoriesRecapForGroups(chatID, telegram.ChatType(chatType), chatTitle)
-		if err != nil {
-			return nil, tgbot.
-				NewExceptionError(err).
-				WithMessage(errMessage).
-				WithEdit(msg).
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-	}
-
-	markup, err := newRecapInlineKeyboardMarkup(
-		c,
-		chatID,
-		fromID,
-		actionData.Status,
-		tgchat.AutoRecapSendMode(options.AutoRecapSendMode),
-		lo.Ternary(options.AutoRecapRatesPerDay == 0, 4, options.AutoRecapRatesPerDay),
-		options.PinAutoRecapMessage,
-	)
+	err = h.tgchats.QueueOneSendChatHistoriesRecapTaskForChatID(chatID, options)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾功能，请稍后再试！").
-			WithEdit(c.Update.Message).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.enableFailed")
 	}
 
-	return c.NewEditMessageTextAndReplyMarkup(messageID,
-		lo.Ternary(
-			actionData.Status,
-			configureRecapGeneralInstructionMessage+"\n\n"+"聊天记录回顾功能已开启，开启后将会自动收集群组中的聊天记录并定时发送聊天回顾快报。",
-			configureRecapGeneralInstructionMessage+"\n\n"+"聊天记录回顾功能已关闭，关闭后将不会再收集群组中的聊天记录了。",
-		),
-		markup,
-	), nil
+	return h.editConfigureMenu(c, msg, from.ID, c.T("commands.groups.recap.commands.configureRecap.status.recapOn"))
 }
 
 func (h *CallbackQueryHandler) handleCallbackQueryAssignMode(c *tgbot.Context) (tgbot.Response, error) {
+	answer := newCallbackAnswer(c)
+	defer answer.send()
+
 	msg := c.Update.CallbackQuery.Message
-
-	generalErrorMessage := configureRecapGeneralInstructionMessage + "\n\n" + "应用聊天记录回顾功能的配置时出现了问题，请稍后再试！"
-
-	fromID := c.Update.CallbackQuery.From.ID
+	from := c.Update.CallbackQuery.From
 	chatID := msg.Chat.ID
-	chatTitle := msg.Chat.Title
-	messageID := msg.MessageID
 
 	var actionData recap.ConfigureRecapAssignModeActionData
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
 	}
-
-	shouldSkip := shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, fromID)
-	if shouldSkip {
+	if shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, from.ID) {
 		return nil, nil
 	}
 
-	// check whether the actor is admin or creator, and whether the bot is admin
-	err = checkAssignMode(c, chatID, c.Update.CallbackQuery.From)
+	// check whether the actor is the creator, and whether the bot is admin
+	err = checkAssignMode(c.Bot, chatID, telegram.ChatType(msg.Chat.Type), from)
 	if err != nil {
-		if errors.Is(err, errAdministratorPermissionRequired) {
-			h.logger.Debug("action skipped, callback query is not from an admin or creator",
-				zap.Int64("from_id", fromID),
-				zap.Int64("chat_id", chatID),
-				zap.String("permission_check_result", err.Error()),
-			)
-
-			return nil, nil
-		}
-		if errors.Is(err, errOperationCanNotBeDone) || errors.Is(err, errCreatorPermissionRequired) {
-			return nil, tgbot.
-				NewMessageError(configureRecapGeneralInstructionMessage + "\n\n" + err.Error()).
-				WithEdit(msg).
-				WithParseModeHTML().
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, h.configureRefusal(c, msg, err)
 	}
 
 	err = h.tgchats.SetRecapsRecapMode(chatID, actionData.Mode)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.modeFailed")
 	}
 
 	h.logger.Info("assigned recap mode for chat", zap.String("recap_mode", actionData.Mode.String()))
 
-	has, err := h.tgchats.HasChatHistoriesRecapEnabledForGroups(chatID, chatTitle)
-	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(configureRecapGeneralInstructionMessage + "\n\n" + "聊天记录回顾模式设定失败，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+	modeLabel := i18n.M{"Mode": actionData.Mode.Label(c.I18n, c.Language())}
+	statusLine := c.T("commands.groups.recap.commands.configureRecap.status.modePublic", modeLabel)
+
+	if actionData.Mode == tgchat.AutoRecapSendModeOnlyPrivateSubscriptions {
+		statusLine = c.T("commands.groups.recap.commands.configureRecap.status.modePrivate", modeLabel)
 	}
 
-	options, err := h.tgchats.FindOneRecapsOption(chatID)
-	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾功能，请稍后再试！").
-			WithEdit(c.Update.Message).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-	}
-
-	markup, err := newRecapInlineKeyboardMarkup(
-		c,
-		chatID,
-		fromID,
-		has,
-		actionData.Mode,
-		lo.Ternary(options.AutoRecapRatesPerDay == 0, 4, options.AutoRecapRatesPerDay),
-		options.PinAutoRecapMessage,
-	)
-	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾功能，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-	}
-
-	return c.NewEditMessageTextAndReplyMarkup(messageID,
-		lo.Ternary(
-			actionData.Mode == tgchat.AutoRecapSendModePublicly,
-			configureRecapGeneralInstructionMessage+"\n\n"+"聊天记录回顾模式已切换为<b>"+tgchat.AutoRecapSendModePublicly.String()+"</b>，将会自动收集群组中的聊天记录并定时发送聊天回顾快报。",
-			configureRecapGeneralInstructionMessage+"\n\n"+"聊天记录回顾模式已切换为<b>"+tgchat.AutoRecapSendModeOnlyPrivateSubscriptions.String()+"</b>，将会自动收集群组中的聊天记录并定时发送聊天回顾快报给通过 /subscribe_recap 命令订阅了本群组聊天回顾用户。",
-		),
-		markup,
-	).WithParseModeHTML(), nil
+	return h.editConfigureMenu(c, msg, from.ID, statusLine)
 }
 
 func (h *CallbackQueryHandler) handleCallbackQueryComplete(c *tgbot.Context) (tgbot.Response, error) {
+	answer := newCallbackAnswer(c)
+	defer answer.send()
+
 	msg := c.Update.CallbackQuery.Message
-
-	generalErrorMessage := configureRecapGeneralInstructionMessage + "\n\n" + "应用聊天记录回顾功能的配置时出现了问题，请稍后再试！"
-
-	fromID := c.Update.CallbackQuery.From.ID
+	from := c.Update.CallbackQuery.From
 	chatID := msg.Chat.ID
 	messageID := msg.MessageID
 
@@ -337,54 +262,53 @@ func (h *CallbackQueryHandler) handleCallbackQueryComplete(c *tgbot.Context) (tg
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
 	}
-
-	shouldSkip := shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, fromID)
-	if shouldSkip {
+	if shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, from.ID) {
 		return nil, nil
 	}
 
-	// check actor is admin or creator, bot is admin
-	is, err := c.IsUserMemberStatus(fromID, []telegram.MemberStatus{telegram.MemberStatusCreator, telegram.MemberStatusAdministrator})
+	// Both the /configure_recap menu and the /language panel close here, and
+	// the latter also works while the bot is not an administrator.
+	err = checkGroupAdmin(c.Bot, chatID, telegram.ChatType(msg.Chat.Type), from)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾功能，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-	}
-	if !is && !c.Bot.IsGroupAnonymousBot(c.Update.CallbackQuery.From) {
+		if !errors.Is(err, errAdministratorPermissionRequired) && !errors.Is(err, errGroupChatRequired) {
+			h.logger.Error("failed to check permission for closing the configure panel", zap.Error(err), zap.Int64("chat_id", chatID))
+			answer.alert(c.T("system.errors.unexpected"))
+		}
+
 		return nil, nil
 	}
 
 	_ = c.Bot.MayRequest(tgbotapi.NewDeleteMessage(chatID, messageID))
-	if c.Update.CallbackQuery.Message.ReplyToMessage != nil {
-		_ = c.Bot.MayRequest(tgbotapi.NewDeleteMessage(chatID, c.Update.CallbackQuery.Message.ReplyToMessage.MessageID))
+	if msg.ReplyToMessage != nil {
+		_ = c.Bot.MayRequest(tgbotapi.NewDeleteMessage(chatID, msg.ReplyToMessage.MessageID))
 	}
 
 	return nil, nil
 }
 
+// handleCallbackQueryUnsubscribe handles the unsubscribe button of a recap
+// delivered to a private subscriber. Texts use the UI language of the group
+// the subscription belongs to.
 func (h *CallbackQueryHandler) handleCallbackQueryUnsubscribe(c *tgbot.Context) (tgbot.Response, error) {
-	msg := c.Update.CallbackQuery.Message
+	answer := newCallbackAnswer(c)
+	defer answer.send()
 
+	msg := c.Update.CallbackQuery.Message
 	fromID := c.Update.CallbackQuery.From.ID
 	chatID := msg.Chat.ID
 
 	var actionData recap.UnsubscribeRecapActionData
 
+	// Failures are shown as alerts: the button sits on a recap, which an
+	// edit would replace.
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("取消订阅时出现了问题，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		h.logger.Error("failed to bind unsubscribe callback query data", zap.Error(err), zap.Int64("chat_id", chatID))
+		answer.alert(c.T("commands.groups.recap.commands.unsubscribeRecap.failed"))
+
+		return nil, nil
 	}
 	if actionData.FromID != fromID {
 		h.logger.Warn("action skipped, callback query is not from the same actor or the same chat", zap.Int64("from_id", fromID), zap.Int64("chat_id", chatID))
@@ -393,11 +317,10 @@ func (h *CallbackQueryHandler) handleCallbackQueryUnsubscribe(c *tgbot.Context) 
 
 	err = h.tgchats.UnsubscribeToAutoRecaps(actionData.ChatID, fromID)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("取消订阅时出现了问题，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		h.logger.Error("failed to unsubscribe auto recaps", zap.Error(err), zap.Int64("chat_id", actionData.ChatID), zap.Int64("from_id", fromID))
+		answer.alert(c.TForChat(actionData.ChatID, "commands.groups.recap.commands.unsubscribeRecap.failed"))
+
+		return nil, nil
 	}
 
 	var inlineKeyboardMarkup tgbotapi.InlineKeyboardMarkup
@@ -410,258 +333,135 @@ func (h *CallbackQueryHandler) handleCallbackQueryUnsubscribe(c *tgbot.Context) 
 
 	c.Bot.MayRequest(tgbotapi.NewEditMessageReplyMarkup(chatID, msg.MessageID, inlineKeyboardMarkup))
 
-	return c.NewMessage(fmt.Sprintf("已成功取消订阅群组 <b>%s</b> 的定时聊天回顾。", tgbot.EscapeHTMLSymbols(actionData.ChatTitle))).WithParseModeHTML(), nil
+	return c.NewMessage(c.TForChat(actionData.ChatID, "commands.groups.recap.commands.unsubscribeRecap.unsubscribed", i18n.M{
+		"ChatTitle": tgbot.EscapeHTMLSymbols(actionData.ChatTitle),
+	})).WithParseModeHTML(), nil
 }
 
 func (h *CallbackQueryHandler) handleAutoRecapRatesPerDaySelect(c *tgbot.Context) (tgbot.Response, error) {
+	answer := newCallbackAnswer(c)
+	defer answer.send()
+
 	msg := c.Update.CallbackQuery.Message
-
-	generalErrorMessage := configureRecapGeneralInstructionMessage + "\n\n" + "应用聊天记录回顾功能的配置时出现了问题，请稍后再试！"
-
-	fromID := c.Update.CallbackQuery.From.ID
+	from := c.Update.CallbackQuery.From
 	chatID := msg.Chat.ID
-	chatTitle := msg.Chat.Title
-	messageID := msg.MessageID
 
 	var actionData recap.ConfigureAutoRecapRatesPerDayActionData
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
 	}
-
-	shouldSkip := shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, fromID)
-	if shouldSkip {
+	if shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, from.ID) {
 		return nil, nil
 	}
 
-	// check whether the actor is admin or creator, and whether the bot is admin
-	err = checkAssignMode(c, chatID, c.Update.CallbackQuery.From)
+	// check whether the actor is the creator, and whether the bot is admin
+	err = checkAssignMode(c.Bot, chatID, telegram.ChatType(msg.Chat.Type), from)
 	if err != nil {
-		if errors.Is(err, errAdministratorPermissionRequired) {
-			h.logger.Debug("action skipped, callback query is not from an admin or creator",
-				zap.Int64("from_id", fromID),
-				zap.Int64("chat_id", chatID),
-				zap.String("permission_check_result", err.Error()),
-			)
-
-			return nil, nil
-		}
-		if errors.Is(err, errOperationCanNotBeDone) || errors.Is(err, errCreatorPermissionRequired) {
-			return nil, tgbot.
-				NewMessageError(configureRecapGeneralInstructionMessage + "\n\n" + err.Error()).
-				WithEdit(msg).
-				WithParseModeHTML().
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, h.configureRefusal(c, msg, err)
 	}
 
 	err = h.tgchats.SetAutoRecapRatesPerDay(chatID, actionData.Rates)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(configureRecapGeneralInstructionMessage + "\n\n" + "每天自动创建回顾频率次数设定失败，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.ratesFailed")
 	}
 
 	options, err := h.tgchats.FindOneRecapsOption(chatID)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(configureRecapGeneralInstructionMessage + "\n\n" + "每天自动创建回顾频率次数设定失败，请稍后再试！").
-			WithEdit(c.Update.Message).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.ratesFailed")
+	}
+	if options == nil {
+		options = &ent.TelegramChatRecapsOptions{AutoRecapRatesPerDay: actionData.Rates}
 	}
 
 	err = h.tgchats.QueueOneSendChatHistoriesRecapTaskForChatID(chatID, options)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(configureRecapGeneralInstructionMessage + "\n\n" + "每天自动创建回顾频率次数设定失败，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.ratesFailed")
 	}
 
-	has, err := h.tgchats.HasChatHistoriesRecapEnabledForGroups(chatID, chatTitle)
-	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(configureRecapGeneralInstructionMessage + "\n\n" + "每天自动创建回顾频率次数设定失败，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-	}
+	times := lo.Map(tgchats.MapScheduleHours[actionData.Rates], func(item int64, _ int) string {
+		return fmt.Sprintf("<b>%02d:00</b>", item)
+	})
 
-	markup, err := newRecapInlineKeyboardMarkup(
-		c,
-		chatID,
-		fromID,
-		has,
-		tgchat.AutoRecapSendMode(options.AutoRecapSendMode),
-		actionData.Rates,
-		options.PinAutoRecapMessage,
-	)
-	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(configureRecapGeneralInstructionMessage + "\n\n" + "每天自动创建回顾频率次数设定失败，请稍后再试！").
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-	}
-
-	return c.NewEditMessageTextAndReplyMarkup(messageID,
-		configureRecapGeneralInstructionMessage+"\n\n"+"每天自动创建聊天回顾的频率次数已设定为 <b>"+strconv.FormatInt(int64(actionData.Rates), 10)+"</b>，将会自动收集群组中的聊天记录并在 "+strings.Join(lo.Map(tgchats.MapScheduleHours[actionData.Rates], func(item int64, _ int) string {
-			return fmt.Sprintf("<b>%02d:00</b>", item)
-		}), "，")+" 发送聊天回顾快报。",
-		markup,
-	).WithParseModeHTML(), nil
+	return h.editConfigureMenu(c, msg, from.ID, c.T("commands.groups.recap.commands.configureRecap.status.rates", i18n.M{
+		"Rates": actionData.Rates,
+		"Times": strings.Join(times, c.T("commands.groups.recap.commands.configureRecap.status.timeSeparator")),
+	}))
 }
 
 func (h *CallbackQueryHandler) handleCallbackQueryPin(c *tgbot.Context) (tgbot.Response, error) {
+	answer := newCallbackAnswer(c)
+	defer answer.send()
+
 	msg := c.Update.CallbackQuery.Message
-
-	generalErrorMessage := configureRecapGeneralInstructionMessage + "\n\n" + "应用聊天记录回顾消息置顶功能的配置时出现了问题，请稍后再试！"
-
-	fromID := c.Update.CallbackQuery.From.ID
+	from := c.Update.CallbackQuery.From
 	chatID := msg.Chat.ID
-	messageID := msg.MessageID
 
-	var actionData recap.ConfigureRecapToggleActionData
+	var actionData recap.ConfigureRecapPinMessageData
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
+	}
+	// Pin buttons carry no actor, so only the chat is matched here; the
+	// permission check below still requires the creator.
+	if actionData.ChatID != chatID {
+		return nil, nil
 	}
 
-	// todo: Is this necessary for pin message?
-	//shouldSkip := shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, fromID)
-	//if shouldSkip {
-	//	return nil, nil
-	//}
-
-	// check whether the actor is admin or creator, and whether the bot is admin
-	err = checkAssignMode(c, chatID, c.Update.CallbackQuery.From)
+	// check whether the actor is the creator, and whether the bot is admin
+	err = checkAssignMode(c.Bot, chatID, telegram.ChatType(msg.Chat.Type), from)
 	if err != nil {
-		if errors.Is(err, errAdministratorPermissionRequired) {
-			h.logger.Debug("action skipped, callback query is not from an admin or creator",
-				zap.Int64("from_id", fromID),
-				zap.Int64("chat_id", chatID),
-				zap.String("permission_check_result", err.Error()),
-			)
-
-			return nil, nil
-		}
-		if errors.Is(err, errOperationCanNotBeDone) || errors.Is(err, errCreatorPermissionRequired) {
-			return nil, tgbot.
-				NewMessageError(configureRecapGeneralInstructionMessage + "\n\n" + err.Error()).
-				WithEdit(msg).
-				WithParseModeHTML().
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage(generalErrorMessage).
-			WithEdit(msg).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, h.configureRefusal(c, msg, err)
 	}
 
-	options, err := h.tgchats.FindOneRecapsOption(chatID)
-	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾消息置顶功能，请稍后再试！").
-			WithEdit(c.Update.Message).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-	}
-
-	if actionData.Status {
-		errMessage := configureRecapGeneralInstructionMessage + "\n\n" + "聊天记录回顾消息置顶功能开启失败，请稍后再试！"
-
-		err = h.tgchats.EnablePinAutoRecapMessage(chatID)
-		if err != nil {
-			return nil, tgbot.
-				NewExceptionError(err).
-				WithMessage(errMessage).
-				WithEdit(msg).
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
-		}
-	} else {
-		errMessage := configureRecapGeneralInstructionMessage + "\n\n" + "聊天记录回顾消息置顶功能关闭失败，请稍后再试！"
-
+	if !actionData.Status {
 		err = h.tgchats.DisablePinAutoRecapMessage(chatID)
 		if err != nil {
-			return nil, tgbot.
-				NewExceptionError(err).
-				WithMessage(errMessage).
-				WithEdit(msg).
-				WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+			return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.pinDisableFailed")
 		}
+
+		return h.editConfigureMenu(c, msg, from.ID, c.T("commands.groups.recap.commands.configureRecap.status.pinOff"))
 	}
 
-	markup, err := newRecapInlineKeyboardMarkup(
-		c,
-		chatID,
-		fromID,
-		actionData.Status,
-		tgchat.AutoRecapSendMode(options.AutoRecapSendMode),
-		lo.Ternary(options.AutoRecapRatesPerDay == 0, 4, options.AutoRecapRatesPerDay),
-		actionData.Status,
-	)
+	err = h.tgchats.EnablePinAutoRecapMessage(chatID)
 	if err != nil {
-		return nil, tgbot.
-			NewExceptionError(err).
-			WithMessage("暂时无法配置聊天记录回顾消息置顶功能，请稍后再试！").
-			WithEdit(c.Update.Message).
-			WithReplyMarkup(tgbotapi.NewInlineKeyboardMarkup(msg.ReplyMarkup.InlineKeyboard...))
+		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.pinEnableFailed")
 	}
 
-	return c.NewEditMessageTextAndReplyMarkup(messageID,
-		lo.Ternary(
-			actionData.Status,
-			configureRecapGeneralInstructionMessage+"\n\n"+"聊天记录回顾消息置顶功能已开启，开启后将会自动收集群组中的聊天记录并定时发送聊天回顾快报。",
-			configureRecapGeneralInstructionMessage+"\n\n"+"聊天记录回顾消息置顶功能已关闭，关闭后将不会再收集群组中的聊天记录了。",
-		),
-		markup,
-	), nil
+	return h.editConfigureMenu(c, msg, from.ID, c.T("commands.groups.recap.commands.configureRecap.status.pinOn"))
 }
 
 // handleCallbackQuerySelectHours handles the callback query and sends a Rich Message recap.
+// Texts use the UI language of the summarized group, also when the recap is
+// requested from a private chat.
 func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) (tgbot.Response, error) {
+	// Generating a recap takes longer than Telegram waits for an answer, so
+	// the query is answered right away.
+	newCallbackAnswer(c).send()
+
 	messageID := c.Update.CallbackQuery.Message.MessageID
 	replyToMessage := c.Update.CallbackQuery.Message.ReplyToMessage
 
 	var data recap.SelectHourCallbackQueryData
 	err := c.BindFromCallbackQueryData(&data)
 	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
+		return nil, tgbot.NewExceptionError(err).WithMessage(c.T("commands.groups.recap.commands.recap.failed")).WithReply(replyToMessage)
 	}
 	if !lo.Contains(RecapSelectHourAvailable, data.Hour) {
 		return nil, tgbot.NewExceptionError(fmt.Errorf("invalid hour: %d", data.Hour)).WithReply(replyToMessage)
 	}
 
-	var inProgressText string
-	switch data.RecapMode {
-	case tgchat.AutoRecapSendModePublicly:
-		inProgressText = fmt.Sprintf("正在為過去 %d 個小時的聊天記錄生成回顧，請稍等...", data.Hour)
-	case tgchat.AutoRecapSendModeOnlyPrivateSubscriptions:
-		inProgressText = fmt.Sprintf("正在為 <b>%s</b> 過去 %d 個小時的聊天記錄生成回顧，請稍等...", tgbot.EscapeHTMLSymbols(data.ChatTitle), data.Hour)
-	default:
-		inProgressText = fmt.Sprintf("正在為過去 %d 個小時的聊天記錄生成回顧，請稍等...", data.Hour)
+	locale := chathistories.NewRecapLocale(c.I18n, c.LanguageForChat(data.ChatID))
+	duration := i18n.M{"Duration": locale.HourCount(data.Hour)}
+
+	inProgressText := c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.generating", duration)
+	if data.RecapMode == tgchat.AutoRecapSendModeOnlyPrivateSubscriptions {
+		inProgressText = c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.generatingForGroup", i18n.M{
+			"Duration":  locale.HourCount(data.Hour),
+			"ChatTitle": tgbot.EscapeHTMLSymbols(data.ChatTitle),
+		})
 	}
 
 	editConfig := tgbotapi.NewEditMessageTextAndMarkup(
@@ -677,22 +477,20 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		h.logger.Error("failed to edit message", zap.Error(err))
 	}
 
+	failedText := c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.failed")
+
 	// Convert hour (int64) to time.Duration
 	hourDuration := time.Duration(data.Hour) * time.Hour
 	histories, err := h.chatHistories.FindChatHistoriesByTimeBefore(data.ChatID, hourDuration)
 	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
+		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}
 	if len(histories) <= 5 {
-		var errMessage string
-		switch data.RecapMode {
-		case tgchat.AutoRecapSendModePublicly:
-			errMessage = fmt.Sprintf("最近 %d 小時內暫時沒有超過 5 條的聊天記錄可以生成聊天回顧哦，要再多聊點之後再試試嗎？", data.Hour)
-		case tgchat.AutoRecapSendModeOnlyPrivateSubscriptions:
-			errMessage = fmt.Sprintf("最近 %d 小時內暫時沒有超過 5 條的聊天記錄可以生成聊天回顧哦，要再等待群內成員多聊點之後再試試嗎？", data.Hour)
-		default:
-			errMessage = fmt.Sprintf("最近 %d 小時內暫時沒有超過 5 條的聊天記錄可以生成聊天回顧哦，要再多聊點之後再試試嗎？", data.Hour)
+		errMessage := c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.notEnoughMessages", duration)
+		if data.RecapMode == tgchat.AutoRecapSendModeOnlyPrivateSubscriptions {
+			errMessage = c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.notEnoughMessagesPrivate", duration)
 		}
+
 		return nil, tgbot.NewMessageError(errMessage).WithReply(replyToMessage)
 	}
 
@@ -700,13 +498,13 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	recapResult, err := h.chatHistories.SummarizeChatHistoriesReusingRecaps(data.ChatID, chatType, histories)
 	if err != nil {
-		return nil, tgbot.NewExceptionError(err).WithMessage("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
+		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}
 
 	recapTrace := recapResult.Trace
 	summarizations := lo.Filter(recapResult.Summaries, func(item string, _ int) bool { return item != "" })
 	if len(summarizations) == 0 {
-		return nil, tgbot.NewMessageError("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
+		return nil, tgbot.NewMessageError(failedText).WithReply(replyToMessage)
 	}
 
 	actorName := strings.TrimSpace(c.Update.CallbackQuery.From.FirstName + " " + c.Update.CallbackQuery.From.LastName)
@@ -715,15 +513,17 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 	}
 	groupName := strings.TrimSpace(data.ChatTitle)
 	if groupName == "" {
-		groupName = "當前聊天"
+		groupName = c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.currentChat")
 	}
+
 	condensedSummary, condensedTrace, genErr := h.chatHistories.GenRecapCondensed(data.ChatID, histories, recapResult)
 	condensedSummary = strings.TrimSpace(condensedSummary)
 	if genErr != nil || condensedSummary == "" {
-		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, fmt.Sprintf("過去 %d 小時的群組聊天回顧", data.Hour))
+		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, locale.FallbackCondensedText(data.Hour))
 	}
 
 	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+		Locale:             locale,
 		Title:              groupName,
 		Hours:              int(data.Hour),
 		InitiatorName:      actorName,
@@ -737,7 +537,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	parts := chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 	if len(parts) == 0 {
-		return nil, tgbot.NewMessageError("聊天記錄回顧生成失敗，請稍後再試！").WithReply(replyToMessage)
+		return nil, tgbot.NewMessageError(failedText).WithReply(replyToMessage)
 	}
 
 	replyToMessageID := 0
@@ -774,7 +574,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 	}
 
 	if sendErr != nil {
-		return nil, tgbot.NewExceptionError(sendErr).WithMessage("聊天記錄回顧發送失敗，請稍後再試！").WithReply(replyToMessage)
+		return nil, tgbot.NewExceptionError(sendErr).WithMessage(c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.sendFailed")).WithReply(replyToMessage)
 	}
 
 	return nil, nil // Indicate success
