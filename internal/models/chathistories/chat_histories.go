@@ -311,6 +311,11 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 // not reused, and an edit that leaves nothing to record turns the message
 // into a tombstone. The /recap_forwarded batch of a private chat keeps its
 // own copy, which is replaced or removed the same way.
+//
+// Composing the text to record can take seconds: link titles are fetched,
+// and long texts are summarized. A provisional text made without either
+// replaces the earlier one first, so recaps read meanwhile already miss what
+// the edit replaced, and the composed text replaces it after.
 func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if message == nil || message.Chat == nil {
 		return nil
@@ -323,41 +328,43 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 
 	chatID, messageID := message.Chat.ID, int64(message.MessageID)
 
+	provisional := m.provisionalHistoryText(message)
+	if provisional == "" {
+		return m.tombstoneEdit(message, nil)
+	}
+
+	// The composed text below replaces the provisional one, so a failure here
+	// only leaves the earlier text visible a little longer.
+	if err := m.syncPrivateForwardedReplayEdit(message, provisional); err != nil {
+		m.logger.Warn("failed to sync the provisional text of an edit to the private forwarded replay batch",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+			zap.Error(err),
+		)
+	}
+	if _, err := m.writeEditedHistory(message, provisional); err != nil {
+		m.logger.Warn("failed to store the provisional text of an edit",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+			zap.Error(err),
+		)
+	}
+
 	// Replies keep a copy of the message rendered without the forwarded-from
 	// prefix, so one composition serves both.
 	replyText, needsMedia, err := m.composeHistoryText(message, false)
 	if err != nil {
 		// The earlier text must not outlive the edit, even when the new one
 		// cannot be recorded.
-		return errors.Join(
-			err,
-			m.syncPrivateForwardedReplayEdit(message, ""),
-			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
-		)
+		return m.tombstoneEdit(message, err)
 	}
 	if replyText == "" {
-		m.logger.Debug("edited message has nothing to record, tombstoning it",
-			zap.Int64("chat_id", chatID),
-			zap.Int64("message_id", messageID),
-		)
-
-		return errors.Join(
-			m.syncPrivateForwardedReplayEdit(message, ""),
-			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
-		)
+		return m.tombstoneEdit(message, nil)
 	}
 
 	batchErr := m.syncPrivateForwardedReplayEdit(message, replyText)
-	text := forwardPrefixed(message, replyText)
 
-	unlock := m.lockHistoryWrites()
-	// A message still waiting for media enrichment is described in this
-	// version by the queued job, which rewrites the text written here.
-	queued := m.media != nil && m.media.replaceIfQueued(message)
-	err = m.storeEditedHistory(chatID, messageID, text, replyText)
-
-	unlock()
-
+	queued, err := m.writeEditedHistory(message, replyText)
 	if err != nil {
 		return errors.Join(err, batchErr)
 	}
@@ -365,7 +372,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	m.logger.Debug("updated one message",
 		zap.Int64("chat_id", chatID),
 		zap.Int64("message_id", messageID),
-		zap.String("text", strings.ReplaceAll(text, "\n", " ")),
+		zap.String("text", strings.ReplaceAll(forwardPrefixed(message, replyText), "\n", " ")),
 	)
 
 	if needsMedia && !queued && m.media != nil {
@@ -373,6 +380,60 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	}
 
 	return batchErr
+}
+
+// provisionalHistoryText is the text an edited message is recorded with until
+// its text is composed, rendered without the forwarded-from prefix like
+// composeHistoryText: the marker of its media, without a description, and its
+// text or caption as sent. Making it calls nothing over the network. It is
+// empty only when composeHistoryText has nothing to record either.
+func (m *Model) provisionalHistoryText(message *tgbotapi.Message) string {
+	parts := make([]string, 0, 2)
+
+	if m.mediaEnabled() {
+		if media := m.messageMediaPart(message); media != nil {
+			parts = append(parts, media.render(""))
+		}
+	}
+
+	parts = append(parts, lo.Ternary(message.Caption != "", message.Caption, message.Text))
+
+	return strings.TrimSpace(strings.Join(lo.Compact(parts), " "))
+}
+
+// writeEditedHistory stores replyText, with the forwarded-from prefix, as the
+// edited text of message; see storeEditedHistory. It reports whether a queued
+// media enrichment job holds the message: the job then rewrites the text from
+// this version.
+func (m *Model) writeEditedHistory(message *tgbotapi.Message, replyText string) (bool, error) {
+	unlock := m.lockHistoryWrites()
+	defer unlock()
+
+	// Handing the version to a queued job before writing keeps the job from
+	// writing the text of an earlier version over this one.
+	queued := m.media != nil && m.media.replaceIfQueued(message)
+
+	return queued, m.storeEditedHistory(message.Chat.ID, int64(message.MessageID), forwardPrefixed(message, replyText), replyText)
+}
+
+// tombstoneEdit turns an edited message into a tombstone, in the database and
+// in the /recap_forwarded batch, because the edit left nothing to record or
+// its text could not be composed, as composeErr tells.
+func (m *Model) tombstoneEdit(message *tgbotapi.Message, composeErr error) error {
+	chatID, messageID := message.Chat.ID, int64(message.MessageID)
+
+	if composeErr == nil {
+		m.logger.Debug("edited message has nothing to record, tombstoning it",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+		)
+	}
+
+	return errors.Join(
+		composeErr,
+		m.syncPrivateForwardedReplayEdit(message, ""),
+		m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+	)
 }
 
 // mayHaveBeenRecorded reports whether a stored copy of message can exist: it

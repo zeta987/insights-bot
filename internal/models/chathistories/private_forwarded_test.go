@@ -14,6 +14,7 @@ import (
 	"github.com/nekomeowww/xo"
 	"github.com/redis/rueidis"
 	"github.com/samber/lo"
+	goopenai "github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -187,6 +188,36 @@ func TestUpdateOneTelegramChatHistoryRemovesAPrivateForwardedCopyItCannotCompose
 	require.ErrorIs(t, err, summarizeErr)
 
 	assert.Equal(t, [][2]string{{"2", "kept"}}, privateForwardedBatch(t, userID))
+}
+
+func TestUpdateOneTelegramChatHistoryHidesTheEarlierPrivateForwardedCopyWhileComposing(t *testing.T) {
+	openAI := &openaimock.MockClient{}
+	composing := &Model{logger: model.logger, ent: model.ent, openAI: openAI, linkprev: model.linkprev, redis: model.redis}
+	userID := startPrivateForwardedSession(t)
+
+	require.NoError(t, composing.SaveOneTelegramPrivateForwardedReplayChatHistory(newPrivateTestMessage(userID, 1, "secret draft")))
+
+	longText := strings.Repeat("長", 300)
+
+	var (
+		during  []telegramPrivateForwardedReplayChatHistory
+		readErr error
+	)
+
+	// Texts of 300 runes or more are summarized before they are stored; the
+	// batch is read while that runs.
+	openAI.SummarizeOneChatHistoryStub = func(context.Context, string) (*goopenai.ChatCompletionResponse, error) {
+		during, readErr = composing.FindPrivateForwardedChatHistories(userID)
+
+		return completion("長文摘要"), nil
+	}
+
+	require.NoError(t, updateWithin(t, composing, newPrivateTestMessage(userID, 1, longText)))
+	require.NoError(t, readErr)
+
+	require.Len(t, during, 1)
+	assert.Equal(t, longText, during[0].Text)
+	assert.Equal(t, [][2]string{{"1", "長文摘要"}}, privateForwardedBatch(t, userID))
 }
 
 func TestUpdateOneTelegramChatHistoryLeavesOtherPrivateForwardedBatchesAlone(t *testing.T) {

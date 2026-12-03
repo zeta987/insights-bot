@@ -263,6 +263,105 @@ func TestUpdateOneTelegramChatHistoryTombstonesAnEditItCannotCompose(t *testing.
 	assert.Equal(t, []int64{2}, windowMessageIDs(t, chatID))
 }
 
+// updateWithin runs an edit of subject and fails the test when it does not
+// return soon, as when it waits for a lock its composition holds.
+func updateWithin(t *testing.T, subject *Model, message *tgbotapi.Message) error {
+	t.Helper()
+
+	done := make(chan error, 1)
+
+	go func() { done <- subject.UpdateOneTelegramChatHistory(message) }()
+
+	return waitForResult(t, done, "the edit")
+}
+
+func TestUpdateOneTelegramChatHistoryHidesTheEarlierTextWhileComposing(t *testing.T) {
+	openAI := &openaimock.MockClient{}
+	composing := &Model{logger: model.logger, ent: model.ent, openAI: openAI, linkprev: model.linkprev, redis: model.redis}
+	chatID := newEditTestChat(t)
+
+	original := newEditTestMessage(chatID, 1, "secret before the edit")
+	require.NoError(t, composing.SaveOneTelegramChatHistory(original))
+
+	reply := newEditTestMessage(chatID, 2, "agreed")
+	reply.ReplyToMessage = original
+	require.NoError(t, composing.SaveOneTelegramChatHistory(reply))
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	// Texts of 300 runes or more are summarized before they are stored; the
+	// window is read while that runs.
+	longText := strings.Repeat("長", 300)
+
+	var (
+		during  RecapWindow
+		readErr error
+	)
+
+	openAI.SummarizeOneChatHistoryStub = func(context.Context, string) (*goopenai.ChatCompletionResponse, error) {
+		during, readErr = composing.FindRecapWindow(chatID, time.Hour)
+
+		return completion("長文摘要"), nil
+	}
+
+	edited := *original
+	edited.Text = longText
+	edited.EditDate = original.Date + 10
+	require.NoError(t, updateWithin(t, composing, &edited))
+	require.NoError(t, readErr)
+
+	require.Len(t, during.Histories, 2)
+	assert.Equal(t, []string{longText, "agreed"}, historyTexts(during.Histories), "the earlier text is gone before the text is composed")
+	assert.Equal(t, longText, during.Histories[1].RepliedToText)
+	assert.Greater(t, during.Histories[0].UpdatedAt, int64(1))
+
+	editedRow := storedHistory(t, chatID, 1)
+	assert.Equal(t, "長文摘要", editedRow.Text)
+	assert.GreaterOrEqual(t, editedRow.UpdatedAt, during.SnapshotAt, "a recap of the provisional text is not reused")
+	assert.Equal(t, "長文摘要", storedHistory(t, chatID, 2).RepliedToText)
+	assert.Equal(t, int64(1), storedHistory(t, chatID, 2).UpdatedAt)
+}
+
+func TestUpdateOneTelegramChatHistoryHandsTheProvisionalVersionToAQueuedJob(t *testing.T) {
+	mediaModel, mock, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "一隻橘貓", nil }, nil)
+	chatID := newEditTestChat(t)
+
+	// The job is queued with the first version; the enricher is not started.
+	message := newMediaTestMessage(chatID, 1)
+	message.Photo = []tgbotapi.PhotoSize{{FileID: "cat.jpg", FileUniqueID: uniqueMediaID(), Width: 800, Height: 600}}
+	message.Caption = "秘密的第一版"
+	require.NoError(t, mediaModel.SaveOneTelegramChatHistory(message))
+
+	edited := *message
+	edited.Caption = strings.Repeat("改", 300)
+	edited.EditDate = message.Date + 10
+
+	var (
+		queuedVersion *tgbotapi.Message
+		rowDuring     *ent.ChatHistories
+		readErr       error
+	)
+
+	mock.SummarizeOneChatHistoryStub = func(context.Context, string) (*goopenai.ChatCompletionResponse, error) {
+		mediaModel.media.mu.Lock()
+		queuedVersion = mediaModel.media.latest[messageQueueKey(message)]
+		mediaModel.media.mu.Unlock()
+
+		rowDuring, readErr = model.ent.ChatHistories.Query().
+			Where(chathistories.ChatID(chatID), chathistories.MessageID(1)).
+			Only(context.Background())
+
+		return completion("第二版摘要"), nil
+	}
+
+	require.NoError(t, updateWithin(t, mediaModel, &edited))
+	require.NoError(t, readErr)
+
+	assert.Same(t, &edited, queuedVersion, "the queued job describes the edited version from the provisional write on")
+	assert.Equal(t, "[photo] "+strings.Repeat("改", 300), rowDuring.Text)
+	assert.Equal(t, "[photo] 第二版摘要", storedHistoryText(t, chatID, 1))
+}
+
 func TestMayHaveBeenRecordedDoesNotDependOnMediaUnderstanding(t *testing.T) {
 	mediaModel, _, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "", nil }, nil)
 
