@@ -5,7 +5,6 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
-	"github.com/samber/lo"
 	"go.uber.org/zap"
 
 	"github.com/nekomeowww/insights-bot/internal/services/smr"
@@ -60,10 +59,10 @@ func (h *Handlers) Handle(c *tgbot.Context) (tgbot.Response, error) {
 	}
 	if !ok {
 		return nil, tgbot.
-			NewMessageError(c.T("", i18n.M{
-				"Seconds":           perSeconds,
-				"SecondsToBeWaited": lo.Ternary(ttl/time.Minute <= 1, 1, ttl/time.Minute),
-			})).
+			NewMessageError(c.T(
+				"commands.groups.summarization.commands.smr.rateLimitExceeded",
+				rateLimitExceededTemplateData(perSeconds, ttl),
+			)).
 			WithReply(c.Update.Message)
 	}
 
@@ -82,4 +81,14 @@ func (h *Handlers) Handle(c *tgbot.Context) (tgbot.Response, error) {
 	}
 
 	return nil, nil
+}
+
+// rateLimitExceededTemplateData renders the rate limit window and the
+// remaining wait as whole seconds, because the locale text reads
+// "{{ .Seconds }} seconds" and a time.Duration would print as "30s".
+func rateLimitExceededTemplateData(perDuration time.Duration, ttl time.Duration) i18n.M {
+	return i18n.M{
+		"Seconds":           int64(perDuration / time.Second),
+		"SecondsToBeWaited": max(int64(1), int64(ttl/time.Second)),
+	}
 }
