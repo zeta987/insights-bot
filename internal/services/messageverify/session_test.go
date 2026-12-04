@@ -132,15 +132,64 @@ func TestRemoveDeletedWaitsForTheFirstConnection(t *testing.T) {
 	assert.Equal(t, []int64{1}, messageIDsOf(kept))
 }
 
+// A recap can start before the app starts the service, as the auto recap
+// test run does right after startup. It must wait for the first connection
+// rather than go unchecked.
+func TestRemoveDeletedBeforeStartWaitsForTheFirstConnection(t *testing.T) {
+	service := newEnabledTestService(t, stayConnected(newSupergroupRPC(2)))
+
+	type result struct {
+		kept []int64
+		err  error
+	}
+
+	results := make(chan result, 1)
+
+	go func() {
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+		results <- result{kept: messageIDsOf(kept), err: err}
+	}()
+
+	select {
+	case got := <-results:
+		t.Fatalf("the call returned before the service started: %v, %v", got.kept, got.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	require.NoError(t, service.start(context.Background()))
+
+	select {
+	case got := <-results:
+		require.NoError(t, got.err)
+		assert.Equal(t, []int64{1}, got.kept)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call never returned after the service started")
+	}
+}
+
 func TestRemoveDeletedFailsOpenWhileDisconnected(t *testing.T) {
 	histories := newHistories(testSupergroupChatID, 1, 2)
 
-	t.Run("NotStarted", func(t *testing.T) {
+	t.Run("NeverStarted", func(t *testing.T) {
 		service := newEnabledTestService(t, stayConnected(newSupergroupRPC(1)))
+		service.budget = 50 * time.Millisecond
+
+		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+		require.ErrorIs(t, err, ErrNotConnected)
+		require.ErrorIs(t, err, context.DeadlineExceeded, "a call before the start waits out its budget")
+		assert.Equal(t, histories, kept)
+	})
+
+	t.Run("StoppedBeforeStarting", func(t *testing.T) {
+		service := newEnabledTestService(t, stayConnected(newSupergroupRPC(1)))
+		require.NoError(t, service.stop(context.Background()))
+
+		startedAt := time.Now()
 
 		kept, err := service.RemoveDeleted(context.Background(), testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
 		require.ErrorIs(t, err, ErrNotConnected)
 		assert.Equal(t, histories, kept)
+		assert.Less(t, time.Since(startedAt), DefaultBudget/2, "a stopped service does not make calls wait")
 	})
 
 	t.Run("FirstConnectionFailed", func(t *testing.T) {

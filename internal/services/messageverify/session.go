@@ -22,10 +22,11 @@ const (
 	// A connection that lasted this long was healthy, so the next reconnect
 	// starts from the shortest delay again.
 	healthyRunDuration = 5 * time.Minute
-	// initialConnectWait is how long RemoveDeleted waits for the first
-	// connection after startup, within its budget. Once the first connection
-	// is up, has failed or this much time has passed, calls no longer wait
-	// for the run loop: while it holds no connection they fail open at once.
+	// initialConnectWait is how long after the service starts RemoveDeleted
+	// keeps waiting for the first connection, within its budget; calls made
+	// before the start wait too. Once the first connection is up, has failed
+	// or this much time has passed, calls no longer wait for the run loop:
+	// while it holds no connection they fail open at once.
 	// That does not cover gotd's own reconnects of a connection the run loop
 	// holds, during which requests wait up to the budget; see the package
 	// documentation.
@@ -69,13 +70,12 @@ func (s *Service) start(context.Context) error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	settled := make(chan struct{})
 	done := make(chan struct{})
 
 	s.mu.Lock()
 	s.cancel = cancel
-	s.settled = settled
 	s.done = done
+	settled := s.settled
 	s.mu.Unlock()
 
 	go func() {
@@ -100,6 +100,10 @@ func (s *Service) start(context.Context) error {
 }
 
 func (s *Service) stop(ctx context.Context) error {
+	// Calls still waiting for a first connection that will never come stop
+	// waiting now rather than at the end of their budgets.
+	s.settle()
+
 	s.mu.RLock()
 	cancel, done := s.cancel, s.done
 	s.mu.RUnlock()
@@ -149,10 +153,10 @@ func (s *Service) publish(rpc rpcClient) {
 	}
 }
 
-// connection returns the published session. Shortly after startup it waits
-// for the first connection until ctx is done; later it never waits. The
-// session it returns may be in the middle of a gotd reconnect, so requests
-// through it can still wait until ctx is done.
+// connection returns the published session. Before the service starts and
+// shortly after, it waits for the first connection until ctx is done; later
+// it never waits. The session it returns may be in the middle of a gotd
+// reconnect, so requests through it can still wait until ctx is done.
 func (s *Service) connection(ctx context.Context) (rpcClient, error) {
 	s.mu.RLock()
 	settled := s.settled

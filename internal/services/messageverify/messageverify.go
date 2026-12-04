@@ -49,11 +49,11 @@
 // recaps whenever MTProto is unavailable would be worse. Only messageEmpty
 // counts as deleted, so a confusing answer never leaves a message out.
 //
-// How soon a call fails depends on the state of the session. While the run
-// loop holds no connection (before the first one, after a failed login, or
-// while it waits to reconnect), a call fails at once with ErrNotConnected,
-// except shortly after startup, when it waits for the first connection
-// (initialConnectWait). Once logged in, gotd (v0.115.0) reconnects by itself
+// How soon a call fails depends on the state of the session. A call made
+// before the service starts, or shortly after (initialConnectWait), waits for
+// the first connection within its budget. After that, while the run loop
+// holds no connection (after a failed login, or while it waits to
+// reconnect), a call fails at once with ErrNotConnected. Once logged in, gotd (v0.115.0) reconnects by itself
 // inside client.Run after an ordinary network drop, and the session stays
 // published meanwhile: a request then waits for the new connection and may
 // use the whole budget before it fails with context.DeadlineExceeded. A
@@ -244,6 +244,10 @@ func newService(config configs.SectionTelegram, logger *logger.Logger, redisClie
 		s.botID = botID
 		s.store = newRedisStore(redisClient, botID)
 		s.enabled = true
+		// Recaps can start before the app starts the service, as the auto
+		// recap test run does; they wait for the first connection instead
+		// of going unchecked.
+		s.settled = make(chan struct{})
 	}
 
 	return s
