@@ -333,7 +333,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 
 	provisional := m.provisionalHistoryText(message)
 	if provisional == "" {
-		return m.tombstoneEdit(message, since, nil)
+		return m.tombstoneEdit(message, nil)
 	}
 
 	// The composed text below replaces the provisional one, so a failure here
@@ -375,10 +375,10 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if err != nil {
 		// The earlier text must not outlive the edit, even when the new one
 		// cannot be recorded.
-		return m.tombstoneEdit(message, since, err)
+		return m.tombstoneEdit(message, err)
 	}
 	if replyText == "" {
-		return m.tombstoneEdit(message, since, nil)
+		return m.tombstoneEdit(message, nil)
 	}
 
 	var batchErr error
@@ -481,11 +481,10 @@ func (m *Model) editableSince(chat *tgbotapi.Chat) int64 {
 	return migration.MigratedAt
 }
 
-// tombstoneEdit turns an edited message into a tombstone, in the database
-// rows sent after since and in the /recap_forwarded batch, because the edit
-// left nothing to record or its text could not be composed, as composeErr
-// tells.
-func (m *Model) tombstoneEdit(message *tgbotapi.Message, since int64, composeErr error) error {
+// tombstoneEdit turns an edited message into a tombstone, in the database and
+// in the /recap_forwarded batch, because the edit left nothing to record or
+// its text could not be composed, as composeErr tells.
+func (m *Model) tombstoneEdit(message *tgbotapi.Message, composeErr error) error {
 	chatID, messageID := message.Chat.ID, int64(message.MessageID)
 
 	if composeErr == nil {
@@ -500,7 +499,7 @@ func (m *Model) tombstoneEdit(message *tgbotapi.Message, since int64, composeErr
 	return errors.Join(
 		composeErr,
 		batchErr,
-		m.tombstoneHistories(chatID, []int64{messageID}, since),
+		m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
 	)
 }
 

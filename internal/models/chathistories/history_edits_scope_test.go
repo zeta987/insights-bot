@@ -108,24 +108,40 @@ func TestEditsOfAnUpgradedSupergroupLeaveCarriedOverRowsAlone(t *testing.T) {
 	edited.Text = "supergroup message, edited"
 	require.NoError(t, model.UpdateOneTelegramChatHistory(&edited))
 
+	// The new text goes to the supergroup message only. The carried-over row
+	// is another message, but rows of the same ID sent by the migration
+	// cannot be told apart from this one, so it is tombstoned rather than
+	// given text that is not its own.
 	rows := historiesOfMessage(t, chatID, 5)
 	require.Len(t, rows, 2)
-	assert.ElementsMatch(t, []string{"basic group message", "supergroup message, edited"}, historyTexts(rows))
+	assert.ElementsMatch(t, []string{"", "supergroup message, edited"}, historyTexts(rows))
 
 	for _, row := range rows {
-		if row.Text == "basic group message" {
-			assert.Equal(t, int64(1), row.UpdatedAt, "the carried-over row is not marked edited")
-		}
+		assert.Greater(t, row.UpdatedAt, int64(1), "every row of the ID is marked edited")
 	}
 
-	assert.Equal(t, "basic group message", storedHistory(t, chatID, 6).RepliedToText, "the carried-over reply keeps its copy")
+	assert.Empty(t, storedHistory(t, chatID, 6).RepliedToText, "the carried-over reply loses its copy")
+	assert.Equal(t, "basic group reply", storedHistory(t, chatID, 6).Text)
+}
 
-	// An edit that cannot be recorded tombstones only the supergroup message.
-	failing, _ := newSummarizingModel(errors.New("summarizer unavailable"))
+// Telegram dates messages to the second, so a message sent in the supergroup
+// within the second of the migration looks carried over. Its edit must still
+// leave none of its earlier text behind.
+func TestEditOfAMessageSentAsTheSupergroupTookOverLeavesNoEarlierText(t *testing.T) {
+	ctx := context.Background()
+	chatID := newMigrationTestChat(t)
+	migratedAt := time.Now().Truncate(time.Second).Add(500 * time.Millisecond)
 
-	edited.Text = longEditText
-	require.Error(t, failing.UpdateOneTelegramChatHistory(&edited))
+	require.NoError(t, model.RecordChatMigration(ctx, -4242, chatID, migratedAt))
 
-	assert.ElementsMatch(t, []string{"basic group message", ""}, historyTexts(historiesOfMessage(t, chatID, 5)))
-	assert.Equal(t, "basic group message", storedHistory(t, chatID, 6).RepliedToText)
+	message := newEditTestMessage(chatID, 9, "sent as the supergroup took over")
+	message.Date = int(migratedAt.Unix())
+	require.NoError(t, model.SaveOneTelegramChatHistory(message))
+
+	edited := *message
+	edited.Text = "edited"
+	require.NoError(t, model.UpdateOneTelegramChatHistory(&edited))
+
+	assert.Empty(t, storedHistory(t, chatID, 9).Text, "the earlier text is gone, even though the new text could not be placed")
+	assert.Empty(t, windowMessageIDs(t, chatID))
 }

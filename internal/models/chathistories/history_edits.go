@@ -41,8 +41,8 @@ func (m *Model) lockHistoryWrites() func() {
 // sentSince keeps rows sent after since, in Unix milliseconds, or every row
 // when since is 0. An upgraded supergroup keeps the rows carried over from
 // its basic group, whose message IDs can name another message of the
-// supergroup; writes for a message of the supergroup skip them with the
-// migration time as since.
+// supergroup; an edit of a message of the supergroup writes its new text
+// only to the rows sent after the migration.
 func sentSince(since int64) predicate.ChatHistories {
 	if since <= 0 {
 		return func(*sql.Selector) {}
@@ -51,16 +51,17 @@ func sentSince(since int64) predicate.ChatHistories {
 	return chathistories.ChattedAtGT(since)
 }
 
-// TombstoneTelegramChatHistories clears the stored content of messages of a
-// chat: their text, the copy of the message they replied to, and the copy
-// replies to them keep. Messages that were never recorded are skipped.
-func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
-	return m.tombstoneHistories(chatID, messageIDs, 0)
+// sentBy keeps rows sent at or before since, the counterpart of sentSince.
+func sentBy(since int64) predicate.ChatHistories {
+	return chathistories.ChattedAtLTE(since)
 }
 
-// tombstoneHistories is TombstoneTelegramChatHistories for rows sent after
-// since; see sentSince.
-func (m *Model) tombstoneHistories(chatID int64, messageIDs []int64, since int64) error {
+// TombstoneTelegramChatHistories clears the stored content of messages of a
+// chat: their text, the copy of the message they replied to, and the copy
+// replies to them keep. Messages that were never recorded are skipped. Every
+// row of a message ID is cleared, also one carried over from a basic group:
+// losing it from recaps is better than keeping text that should be gone.
+func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
 	messageIDs = lo.Uniq(messageIDs)
 	if len(messageIDs) == 0 {
 		return nil
@@ -79,7 +80,6 @@ func (m *Model) tombstoneHistories(chatID int64, messageIDs []int64, since int64
 			Where(
 				chathistories.ChatID(chatID),
 				chathistories.MessageIDIn(messageIDs...),
-				sentSince(since),
 			).
 			SetText("").
 			SetRepliedToText("").
@@ -97,7 +97,6 @@ func (m *Model) tombstoneHistories(chatID int64, messageIDs []int64, since int64
 				chathistories.ChatID(chatID),
 				chathistories.RepliedToMessageIDIn(messageIDs...),
 				chathistories.RepliedToTextNEQ(""),
-				sentSince(since),
 			).
 			SetRepliedToText("").
 			Save(context.Background())
@@ -121,9 +120,18 @@ func (m *Model) tombstoneHistories(chatID int64, messageIDs []int64, since int64
 // storeEditedHistory writes an edit of a message: every row of the message
 // is marked edited, rows that are not tombstones get text, and replies get
 // replyText as their copy of the message unless the message is a tombstone.
-// Only rows sent after since are written; see sentSince. It reports whether
-// anything of the message is stored: a row of it, or a recorded reply that
-// keeps a copy of it. Callers hold lockHistoryWrites.
+//
+// With since set, the migration time of an upgraded supergroup, only rows
+// sent after it get text and only replies sent after it get the copy. Rows of
+// the message ID sent at or before it are tombstoned, and replies sent then
+// lose their copy: they are rows carried over from the basic group, which
+// name another message, or rows of this message sent within the second of
+// the migration, which Telegram's second-precision dates cannot tell apart.
+// Dropping both from recaps is better than keeping text from before the edit.
+//
+// It reports whether anything of the message is stored: a row with its
+// message ID, or a recorded reply that keeps a copy of it. Callers hold
+// lockHistoryWrites.
 func (m *Model) storeEditedHistory(chatID, messageID, since int64, text, replyText string) (bool, error) {
 	ctx := context.Background()
 
@@ -139,7 +147,6 @@ func (m *Model) storeEditedHistory(chatID, messageID, since int64, text, replyTe
 			Where(
 				chathistories.ChatID(chatID),
 				chathistories.MessageID(messageID),
-				sentSince(since),
 			).
 			SetUpdatedAt(now).
 			Save(ctx)
@@ -179,6 +186,13 @@ func (m *Model) storeEditedHistory(chatID, messageID, since int64, text, replyTe
 			return err
 		}
 
+		if since > 0 {
+			err = clearRowsSentBy(ctx, tx, chatID, messageID, since)
+			if err != nil {
+				return err
+			}
+		}
+
 		if rows > 0 {
 			held = true
 
@@ -191,7 +205,6 @@ func (m *Model) storeEditedHistory(chatID, messageID, since int64, text, replyTe
 				chathistories.ChatID(chatID),
 				chathistories.RepliedToMessageID(messageID),
 				chathistories.TextNEQ(""),
-				sentSince(since),
 			).
 			Exist(ctx)
 
@@ -199,6 +212,38 @@ func (m *Model) storeEditedHistory(chatID, messageID, since int64, text, replyTe
 	})
 
 	return held, err
+}
+
+// clearRowsSentBy tombstones the rows of a message ID sent at or before
+// since and clears the copies of it that replies sent then keep; see
+// storeEditedHistory.
+func clearRowsSentBy(ctx context.Context, tx *ent.Tx, chatID, messageID, since int64) error {
+	_, err := tx.ChatHistories.
+		Update().
+		Where(
+			chathistories.ChatID(chatID),
+			chathistories.MessageID(messageID),
+			sentBy(since),
+		).
+		SetText("").
+		SetRepliedToText("").
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ChatHistories.
+		Update().
+		Where(
+			chathistories.ChatID(chatID),
+			chathistories.RepliedToMessageID(messageID),
+			chathistories.RepliedToTextNEQ(""),
+			sentBy(since),
+		).
+		SetRepliedToText("").
+		Save(ctx)
+
+	return err
 }
 
 // repliedMessageNotTombstoned keeps rows whose replied-to message is not a
