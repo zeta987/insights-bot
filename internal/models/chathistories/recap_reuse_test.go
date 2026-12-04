@@ -79,6 +79,23 @@ func TestChooseReusableRecapsSkipsRecapsWithNothingNew(t *testing.T) {
 	assert.Equal(t, [][2]int64{{10, 15}}, chosenRanges(chosen))
 }
 
+func TestRejectRecapsCoveringMessages(t *testing.T) {
+	candidates := []*ent.LogChatHistoriesRecap{
+		recapCandidate(1, 4),
+		recapCandidate(5, 5),
+		recapCandidate(6, 9),
+		recapCandidate(10, 20),
+		recapCandidate(21, 30),
+	}
+
+	kept := rejectRecapsCoveringMessages(candidates, []int64{5, 9, 31})
+	assert.Equal(t, [][2]int64{{1, 4}, {10, 20}, {21, 30}}, lo.Map(kept, func(recap *ent.LogChatHistoriesRecap, _ int) [2]int64 {
+		return [2]int64{recap.FirstMessageID, recap.LastMessageID}
+	}))
+
+	assert.Equal(t, candidates, rejectRecapsCoveringMessages(candidates, nil))
+}
+
 func TestChooseReusableRecapsNeedsHistoriesInMessageOrder(t *testing.T) {
 	assert.Empty(t, chooseReusableRecaps(historiesWithIDs(3, 1, 2), []*ent.LogChatHistoriesRecap{recapCandidate(1, 3)}))
 }
@@ -324,6 +341,93 @@ func TestSummarizeChatHistoriesReusingRecapsIgnoresIneligibleRows(t *testing.T) 
 	assert.Equal(t, int64(101), saved.FirstMessageID)
 	assert.Equal(t, int64(115), saved.LastMessageID)
 	assert.Zero(t, saved.ReusedRecapCount)
+}
+
+// verifyWithout verifies the fixture's window with a verifier that reports
+// deleted as deleted on Telegram, and makes the result the fixture's window.
+func (f *reuseTestFixture) verifyWithout(deleted ...int64) RecapWindow {
+	f.t.Helper()
+
+	window := f.model.VerifyRecapWindow(context.Background(), &fakeVerifier{deleted: deleted}, f.chatID, telegram.ChatTypeSuperGroup, f.window())
+	require.Equal(f.t, deleted, window.DroppedMessageIDs)
+
+	return window
+}
+
+func TestSummarizeRecapWindowReusingRecapsSkipsRecapsCoveringDeletedMessages(t *testing.T) {
+	f := newReuseTestFixture(t)
+
+	// The earlier recap of 101-110 was written while message 103 existed and
+	// carries its text; the recap of 111-115 covers no deleted message.
+	f.saveRecap(101, 110, "## 舊話題\n\n- 秘密A [1]("+f.link(103)+")", nil)
+	f.saveRecap(111, 115, "## 後段\n\n- 結論B [1]("+f.link(112)+")", nil)
+
+	window := f.verifyWithout(103)
+
+	f.openAI.SummarizeChatHistoriesStub = func(_ context.Context, prompt string, _ string) (*goopenai.ChatCompletionResponse, error) {
+		assert.Contains(t, prompt, "msgId:2: Zeta sent: message 101")
+		assert.NotContains(t, prompt, "message 103")
+		assert.NotContains(t, prompt, "message 111")
+
+		return completion("## 前段\n\n- 前段結論 {{tg-ref:2}}"), nil
+	}
+	f.openAI.MergeChatHistoriesRecapsStub = func(_ context.Context, parts []string, _ string) (*goopenai.ChatCompletionResponse, error) {
+		assert.Equal(t, []string{"## 前段\n\n- 前段結論 {{tg-ref:2}}", "## 後段\n\n- 結論B {{tg-ref:1}}"}, parts)
+		assert.NotContains(t, strings.Join(parts, "\n"), "秘密")
+
+		return completion("## 合併\n\n- 前段結論 {{tg-ref:2}}\n- 結論B {{tg-ref:1}}"), nil
+	}
+
+	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, window)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, f.openAI.SummarizeChatHistoriesCallCount())
+	assert.Equal(t, 1, f.openAI.MergeChatHistoriesRecapsCallCount())
+	require.NotNil(t, result.Reuse)
+	assert.Equal(t, 1, result.Reuse.ReusedRecaps, "the recap of 111-115 is still reused")
+	assert.Equal(t, 9, result.Reuse.SummarizedMessages)
+	assert.Equal(t, []string{"## 合併\n\n- 前段結論 [1](" + f.link(101) + ")\n- 結論B [1](" + f.link(112) + ")"}, result.Summaries)
+	assert.Equal(t, "## 合併\n\n- 前段結論\n- 結論B", result.CondensedSource)
+
+	// The condensed summary is written from the merged recap, not from the
+	// earlier recap of the deleted message.
+	f.openAI.SarcasticCondenseReturns("概覽", nil)
+
+	_, _, err = f.model.GenRecapCondensed(f.chatID, window.Histories, result)
+	require.NoError(t, err)
+
+	_, source := f.openAI.SarcasticCondenseArgsForCall(0)
+	assert.NotContains(t, source, "秘密")
+}
+
+func TestSummarizeRecapWindowReusingRecapsSummarizesEverythingWhenEveryRecapCoversADeletedMessage(t *testing.T) {
+	f := newReuseTestFixture(t)
+	f.saveRecap(101, 115, "## 舊話題\n\n- 秘密A [1]("+f.link(103)+")", nil)
+
+	window := f.verifyWithout(103)
+
+	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil)
+
+	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, window)
+	require.NoError(t, err)
+
+	assert.Zero(t, f.openAI.MergeChatHistoriesRecapsCallCount())
+	assert.Nil(t, result.Reuse)
+	assert.Empty(t, result.CondensedSource)
+
+	_, prompt, _ := f.openAI.SummarizeChatHistoriesArgsForCall(0)
+	assert.NotContains(t, prompt, "message 103")
+	assert.Contains(t, prompt, "message 104")
+
+	// The condensed summary is written from the verified window.
+	f.openAI.SarcasticCondenseReturns("概覽", nil)
+
+	_, _, err = f.model.GenRecapCondensed(f.chatID, window.Histories, result)
+	require.NoError(t, err)
+
+	_, source := f.openAI.SarcasticCondenseArgsForCall(0)
+	assert.NotContains(t, source, "message 103")
+	assert.NotContains(t, source, "秘密")
 }
 
 func TestSummarizeChatHistoriesReusingRecapsHonorsKillSwitch(t *testing.T) {

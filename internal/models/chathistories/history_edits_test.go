@@ -194,6 +194,25 @@ func TestUpdateOneTelegramChatHistoryOfAnUnrecordedMessage(t *testing.T) {
 	assert.Empty(t, storedHistory(t, chatID, 2).RepliedToText)
 }
 
+func TestComposedEditNeedsWriteOnlyWhenTheStoredTextDiffers(t *testing.T) {
+	assert.False(t, composedEditNeedsWrite("plain edit", "plain edit", true), "the provisional text is already stored")
+	assert.True(t, composedEditNeedsWrite("see https://example.com", "see [Example](https://example.com)", true))
+	assert.True(t, composedEditNeedsWrite("plain edit", "plain edit", false), "the provisional write failed")
+}
+
+func TestUpdateOneTelegramChatHistoryStoresAPlainEdit(t *testing.T) {
+	chatID := newEditTestChat(t)
+
+	require.NoError(t, model.SaveOneTelegramChatHistory(newEditTestMessage(chatID, 1, "before")))
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	require.NoError(t, model.UpdateOneTelegramChatHistory(newEditTestMessage(chatID, 1, "after")))
+
+	stored := storedHistory(t, chatID, 1)
+	assert.Equal(t, "after", stored.Text, "the provisional text is the composed one")
+	assert.Greater(t, stored.UpdatedAt, int64(1))
+}
+
 func TestTombstoneTelegramChatHistoriesClearsSeveralMessages(t *testing.T) {
 	chatID := newEditTestChat(t)
 

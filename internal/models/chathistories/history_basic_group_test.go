@@ -40,10 +40,9 @@ func storeTestHistorySentAt(t *testing.T, chatID int64, chatType telegram.ChatTy
 	require.NoError(t, err)
 }
 
-// MTProto answers a deleted message, and an ID the bot account does not own,
-// with a messageEmpty that names no chat. A basic group tombstone must
-// therefore stay in the chat that was checked: the same ID may name a message
-// of another basic group the bot is in.
+// Basic groups number their messages in the common message box of the bot
+// account, and a row carried over by an upgrade keeps its ID, so the same ID
+// may name a message of another chat. A tombstone must stay in its chat.
 func TestTombstoningBasicGroupMessagesStaysInTheCheckedChat(t *testing.T) {
 	checked := newEditTestChat(t)
 	other := newEditTestChat(t)
@@ -71,8 +70,7 @@ func TestTombstoningBasicGroupMessagesStaysInTheCheckedChat(t *testing.T) {
 	assert.Equal(t, []int64{deleted, reply}, windowMessageIDs(t, other))
 }
 
-// Concurrent recaps of one chat may report the same deleted messages at the
-// same time.
+// Redelivered edits may tombstone the same message at the same time.
 func TestConcurrentTombstonesOfABasicGroupAreIdempotent(t *testing.T) {
 	checked := newEditTestChat(t)
 	other := newEditTestChat(t)

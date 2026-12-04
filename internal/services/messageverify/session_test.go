@@ -42,7 +42,7 @@ func newEnabledTestService(t *testing.T, connect func(service *Service, ctx cont
 		APIID:    1,
 		APIHash:  testAPIHash,
 		BotToken: strconv.FormatInt(botID, 10) + ":" + testBotTokenSecret,
-	}, testLogger, testRedis, &fakeTombstoner{})
+	}, testLogger, testRedis, &fakeMigrations{})
 	require.True(t, service.enabled)
 
 	service.connect = func(ctx context.Context) error { return connect(service, ctx) }

@@ -1,5 +1,6 @@
 // Package messageverify finds recorded group messages that were deleted on
-// Telegram, right before a recap is written from them, and tombstones them.
+// Telegram, right before a recap is written from them, and leaves them out
+// of that recap.
 //
 // The Bot API sends no update when a message is deleted in a group. MTProto
 // can tell: a bot logs in to MTProto with its bot token and asks for the
@@ -23,29 +24,30 @@
 // back as messageEmpty, but they never reach chat_histories, as the Bot API
 // does not deliver a bot's own messages to it.
 //
-// A messageEmpty usually names no chat, and Telegram answers the same way for
-// an ID the bot account does not own at all. Tombstones therefore stay in the
-// chat that was checked, for basic groups too: a stored row of another chat
-// with the same message ID is never touched.
+// Checking only excludes. A message Telegram answers with messageEmpty is left
+// out of the one recap being written, and nothing that is stored changes: the
+// next recap asks about it again. Telegram's answer cannot prove a deletion.
+// A message that still exists has come back as messageEmpty while a later
+// message of the same supergroup came back present, and messageEmpty is also
+// the answer for an ID the chat never had or the bot account does not own. A
+// wrong answer therefore costs one recap a message, never the message itself.
 //
 // A supergroup upgraded from a basic group takes over the recorded messages
 // of the basic group, which keep their basic group message IDs; in the
 // supergroup those IDs name other messages or none. The chat migration
 // handler leaves a marker (chathistories.ChatMigration) for 30 days, longer
 // than any recap window. With it, rows sent up to the upgrade are kept as
-// they are, neither checked nor tombstoned, so a deletion of a message sent
-// before the upgrade goes unnoticed. Without it, an answer that is empty
-// throughout is trusted only up to the highest message ID Telegram ever
-// showed present in the supergroup; see checker.supergroupDeleted.
+// they are, unchecked, so a deletion of a message sent before the upgrade
+// goes unnoticed. Without it, such rows are asked about by their basic group
+// IDs, and those that come back as messageEmpty are left out of the recap.
 //
 // Failure policy: checking fails open. A call has a time budget
 // (DefaultBudget), and a FLOOD_WAIT is waited out only if it ends within it.
-// When checking fails, RemoveDeleted returns the histories it got together
-// with the error, and callers log the error and write the recap anyway. A
-// deleted message may then reach that recap; blocking or failing recaps
-// whenever MTProto is unavailable would be worse. Only messageEmpty counts as
-// deleted, so a confusing answer never tombstones a message that still
-// exists.
+// When checking fails, RemoveDeleted returns the histories it got, unchanged,
+// together with the error, and callers log the error and write the recap
+// anyway. A deleted message may then reach that recap; blocking or failing
+// recaps whenever MTProto is unavailable would be worse. Only messageEmpty
+// counts as deleted, so a confusing answer never leaves a message out.
 //
 // How soon a call fails depends on the state of the session. While the run
 // loop holds no connection (before the first one, after a failed login, or
@@ -110,42 +112,38 @@ const DefaultBudget = 30 * time.Second
 // context.DeadlineExceeded or a dead connection error instead.
 var ErrNotConnected = errors.New("the mtproto session is not connected")
 
-// Verifier removes recorded messages that were deleted on Telegram.
+// Verifier leaves recorded messages that were deleted on Telegram out of a
+// recap.
 type Verifier interface {
-	// RemoveDeleted returns the histories whose messages still exist on
-	// Telegram, in their order, and tombstones the stored rows of the deleted
-	// ones, so recaps stored before stop being reused.
+	// RemoveDeleted returns the histories whose messages Telegram did not
+	// answer with messageEmpty, in their order. Every row of a message
+	// answered with messageEmpty is left out. Nothing that is stored
+	// changes, so a message left out once is asked about again next time.
 	//
 	// Only supergroups and basic groups are checked; histories of other
-	// chats, and histories of another chat than chatID, are returned as they
-	// are. The returned slice is always safe to write a recap from, also when
-	// the error is not nil: when checking fails it is the input unchanged,
-	// and when only the tombstoning fails the deleted messages are already
-	// left out. Callers log the error and go on.
+	// chats, histories of another chat than chatID, and rows carried over
+	// from a basic group into a supergroup with a migration marker are
+	// returned as they are. When checking fails, the error is not nil and
+	// the returned slice is the input unchanged, so it is always safe to
+	// write a recap from; callers log the error and go on.
 	//
 	// A call may block until DefaultBudget or the deadline of ctx, whichever
 	// comes first, also when it then fails; see the package documentation.
 	RemoveDeleted(ctx context.Context, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error)
 }
 
-// Histories is what the verifier needs of the stored messages.
-// *chathistories.Model implements it.
-type Histories interface {
-	// TombstoneTelegramChatHistories clears the stored content of deleted
-	// messages of one chat.
-	TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error
-	// TombstoneMigratedChatHistories does the same for a supergroup that was
-	// upgraded from a basic group, leaving rows carried over from it alone.
-	TombstoneMigratedChatHistories(chatID int64, migration chathistories.ChatMigration, messageIDs []int64) error
+// MigrationMarkers finds the markers of supergroups upgraded from basic
+// groups. *chathistories.Model implements it.
+type MigrationMarkers interface {
 	// FindChatMigration returns the migration marker of a supergroup, or nil
 	// when it has none.
 	FindChatMigration(ctx context.Context, chatID int64) (*chathistories.ChatMigration, error)
 }
 
 var (
-	_ Verifier  = (*Service)(nil)
-	_ Verifier  = Nop
-	_ Histories = (*chathistories.Model)(nil)
+	_ Verifier         = (*Service)(nil)
+	_ Verifier         = Nop
+	_ MigrationMarkers = (*chathistories.Model)(nil)
 )
 
 // Nop is a Verifier that keeps every message.
@@ -168,9 +166,9 @@ type NewServiceParams struct {
 
 // Service is the Verifier backed by an MTProto session of the bot account.
 type Service struct {
-	logger    *logger.Logger
-	histories Histories
-	store     *redisStore
+	logger     *logger.Logger
+	migrations MigrationMarkers
+	store      *redisStore
 
 	enabled  bool
 	apiID    int
@@ -214,10 +212,10 @@ func NewService() func(NewServiceParams) (*Service, error) {
 	}
 }
 
-func newService(config configs.SectionTelegram, logger *logger.Logger, redisClient rueidis.Client, histories Histories) *Service {
+func newService(config configs.SectionTelegram, logger *logger.Logger, redisClient rueidis.Client, migrations MigrationMarkers) *Service {
 	s := &Service{
 		logger:             logger,
-		histories:          histories,
+		migrations:         migrations,
 		apiID:              config.APIID,
 		apiHash:            config.APIHash,
 		botToken:           config.BotToken,
@@ -291,7 +289,7 @@ func (s *Service) RemoveDeleted(ctx context.Context, chatID int64, chatType tele
 	if chatType == telegram.ChatTypeSuperGroup {
 		var err error
 
-		migration, err = s.histories.FindChatMigration(ctx, chatID)
+		migration, err = s.migrations.FindChatMigration(ctx, chatID)
 		if err != nil {
 			return histories, fmt.Errorf("find whether chat %d was upgraded from a basic group: %w", chatID, err)
 		}
@@ -310,9 +308,9 @@ func (s *Service) RemoveDeleted(ctx context.Context, chatID int64, chatType tele
 	return s.removeDeleted(ctx, rpc, chatID, chatType, histories, ids, migration)
 }
 
-// removeDeleted checks ids with rpc, then tombstones and leaves out what
-// Telegram reports deleted. migration is the marker of a supergroup upgraded
-// from a basic group, or nil.
+// removeDeleted checks ids with rpc and leaves out what Telegram reports
+// deleted. migration is the marker of a supergroup upgraded from a basic
+// group, or nil.
 func (s *Service) removeDeleted(
 	ctx context.Context,
 	rpc rpcClient,
@@ -330,9 +328,7 @@ func (s *Service) removeDeleted(
 
 	switch chatType {
 	case telegram.ChatTypeSuperGroup:
-		// With a marker every checked ID was sent in the supergroup, so an
-		// answer that is empty throughout needs no extra care.
-		deleted, err = c.supergroupDeleted(ctx, chatID, ids, migration == nil)
+		deleted, err = c.supergroupDeleted(ctx, chatID, ids)
 	case telegram.ChatTypeGroup:
 		deleted, err = c.basicGroupDeleted(ctx, chatID, ids)
 	case telegram.ChatTypePrivate, telegram.ChatTypeChannel:
@@ -349,31 +345,20 @@ func (s *Service) removeDeleted(
 		return histories, nil
 	}
 
-	deletedIDs := lo.Map(deleted, func(id int, _ int) int64 { return int64(id) })
-	slices.Sort(deletedIDs)
+	slices.Sort(deleted)
 
-	isDeleted := lo.SliceToMap(deletedIDs, func(id int64) (int64, bool) { return id, true })
+	isDeleted := lo.SliceToMap(deleted, func(id int) (int64, bool) { return int64(id), true })
 	kept := lo.Filter(histories, func(history *ent.ChatHistories, _ int) bool {
 		return !checked(history, chatID, migration) || !isDeleted[history.MessageID]
 	})
 
-	s.logger.Info("leaving messages deleted on telegram out of a recap",
+	s.logger.Info("leaving messages telegram reports deleted out of a recap",
 		zap.Int64("chat_id", chatID),
 		zap.String("chat_type", string(chatType)),
 		zap.Bool("upgraded_from_basic_group", migration != nil),
 		zap.Int("checked_messages", len(ids)),
-		zap.Int64s("deleted_message_ids", deletedIDs),
+		zap.Ints("deleted_message_ids", deleted),
 	)
-
-	if migration != nil {
-		err = s.histories.TombstoneMigratedChatHistories(chatID, *migration, deletedIDs)
-	} else {
-		err = s.histories.TombstoneTelegramChatHistories(chatID, deletedIDs)
-	}
-
-	if err != nil {
-		return kept, fmt.Errorf("tombstone deleted messages of chat %d: %w", chatID, err)
-	}
 
 	return kept, nil
 }

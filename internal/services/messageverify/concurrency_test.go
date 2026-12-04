@@ -75,23 +75,15 @@ func TestRemoveDeletedConcurrently(t *testing.T) {
 			wg.Wait()
 			close(outcomes)
 
+			// Every caller of a chat leaves out the same messages, as no
+			// caller changes anything the others read.
+			perChat := map[int64]int{}
+
 			for outcome := range outcomes {
 				require.NoError(t, outcome.err, outcome.chatID)
 				assert.Equal(t, want, outcome.kept, outcome.chatID)
-			}
 
-			// Every caller tombstones the same rows of its own chat, which
-			// stays the same however often it runs.
-			calls := service.tombstoner.recorded()
-			require.Len(t, calls, 2*callers)
-
-			perChat := map[int64]int{}
-
-			for _, call := range calls {
-				perChat[call.chatID]++
-
-				assert.Equal(t, []int64{5, 77, 150}, call.messageIDs)
-				assert.Zero(t, call.migratedAt)
+				perChat[outcome.chatID]++
 			}
 
 			assert.Equal(t, map[int64]int{testSupergroupChatID: callers, testBasicGroupChatID: callers}, perChat)
@@ -100,11 +92,6 @@ func TestRemoveDeletedConcurrently(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, found)
 			assert.Equal(t, testAccessHash, accessHash, "the cache ends up with the valid hash")
-
-			top, found, err := service.store.channelTopMessageID(ctx, testChannelID)
-			require.NoError(t, err)
-			assert.True(t, found)
-			assert.Equal(t, 149, top)
 
 			switch tc.cachedHash {
 			case testAccessHash:

@@ -289,8 +289,7 @@ func (h *CallbackQueryHandler) handleCallbackQueryLanguage(c *tgbot.Context) (tg
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
-		h.logger.Error("failed to bind language callback query data", zap.Error(err), zap.Int64("chat_id", msg.Chat.ID))
-		answer.alert(c.T("system.errors.invalidCallbackAction"))
+		rejectUnreadableAction(c, answer, configureLanguageRoute, err)
 
 		return nil, nil
 	}
@@ -302,25 +301,35 @@ func (h *CallbackQueryHandler) handleCallbackQueryLanguage(c *tgbot.Context) (tg
 		assign:   c.Bot.AssignOneCallbackQueryData,
 	}
 
-	outcome := tap.decide(c, msg, c.Update.CallbackQuery.From, actionData)
+	deliverLanguageTap(answer, tap.decide(c, msg, c.Update.CallbackQuery.From, actionData), func(edit *panelEdit) {
+		// The edit is sent here rather than returned, so that a panel another
+		// tap already brought up to date does not log an error.
+		config := tgbotapi.NewEditMessageTextAndMarkup(msg.Chat.ID, msg.MessageID, edit.text, edit.markup)
+		config.ParseMode = tgbotapi.ModeHTML
+
+		_, err := c.Bot.Request(config)
+		if err != nil && !isMessageNotModifiedErr(err) {
+			h.logger.Error("failed to edit language panel", zap.Error(err), zap.Int64("chat_id", msg.Chat.ID))
+		}
+	})
+
+	return nil, nil
+}
+
+// deliverLanguageTap answers the tap first and edits the panel after, so the
+// loading indicator on the button stops at once, however long the edit
+// takes. The answer is sent once; a deferred send of the handler then does
+// nothing.
+func deliverLanguageTap(answer *callbackAnswer, outcome languageTapOutcome, editPanel func(*panelEdit)) {
 	if outcome.alert {
 		answer.alert(outcome.answer)
 	} else {
 		answer.toast(outcome.answer)
 	}
-	if outcome.edit == nil {
-		return nil, nil
+
+	answer.send()
+
+	if outcome.edit != nil {
+		editPanel(outcome.edit)
 	}
-
-	// The edit is sent here rather than returned, so that a panel another
-	// tap already brought up to date does not log an error.
-	config := tgbotapi.NewEditMessageTextAndMarkup(msg.Chat.ID, msg.MessageID, outcome.edit.text, outcome.edit.markup)
-	config.ParseMode = tgbotapi.ModeHTML
-
-	_, err = c.Bot.Request(config)
-	if err != nil && !isMessageNotModifiedErr(err) {
-		h.logger.Error("failed to edit language panel", zap.Error(err), zap.Int64("chat_id", msg.Chat.ID))
-	}
-
-	return nil, nil
 }

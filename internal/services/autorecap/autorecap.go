@@ -251,8 +251,9 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	}
 
 	// Messages deleted on Telegram are left out before anything reads the
-	// window; the verifier keeps to its own time budget.
-	window = m.chathistories.VerifyRecapWindow(context.Background(), m.verifier, chatID, chatType, windowDuration, window)
+	// window, and only the verified window is read from here on; the
+	// verifier keeps to its own time budget.
+	window = m.chathistories.VerifyRecapWindow(context.Background(), m.verifier, chatID, chatType, window)
 
 	histories := window.Histories
 	if len(histories) <= 5 {

@@ -143,113 +143,63 @@ func TestRecapOfMessagesStoredJustBeforeTheReadIsReusable(t *testing.T) {
 	assert.Equal(t, []string{logID.String()}, candidateIDs(t, f))
 }
 
-var errTombstoneUnavailable = errors.New("tombstoning is unavailable")
-
 // fakeVerifier reports deleted as deleted on Telegram, the way
-// messageverify.Service does.
+// messageverify.Service does: it leaves them out and changes nothing stored.
 type fakeVerifier struct {
 	deleted []int64
-	// tombstoner tombstones the deleted messages; nil makes tombstoning fail.
-	tombstoner *Model
-	// missTombstones reports tombstoning done without touching any row.
-	missTombstones bool
 	// checkErr makes checking fail.
 	checkErr error
-	// whileChecking runs after the deleted messages were tombstoned.
-	whileChecking func()
-	calls         int
+	calls    int
 }
 
-func (v *fakeVerifier) RemoveDeleted(_ context.Context, chatID int64, _ telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error) {
+func (v *fakeVerifier) RemoveDeleted(_ context.Context, _ int64, _ telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error) {
 	v.calls++
 
 	if v.checkErr != nil {
 		return histories, v.checkErr
 	}
 
-	kept := lo.Reject(histories, func(history *ent.ChatHistories, _ int) bool { return lo.Contains(v.deleted, history.MessageID) })
-	if v.tombstoner == nil {
-		return kept, errTombstoneUnavailable
-	}
-
-	if !v.missTombstones {
-		if err := v.tombstoner.TombstoneTelegramChatHistories(chatID, v.deleted); err != nil {
-			return kept, err
-		}
-	}
-
-	if v.whileChecking != nil {
-		v.whileChecking()
-	}
-
-	return kept, nil
+	return lo.Reject(histories, func(history *ent.ChatHistories, _ int) bool { return lo.Contains(v.deleted, history.MessageID) }), nil
 }
 
 func windowMessageIDsOf(window RecapWindow) []int64 {
 	return lo.Map(window.Histories, func(history *ent.ChatHistories, _ int) int64 { return history.MessageID })
 }
 
-func TestVerifyRecapWindowReadsTheWindowAgainAfterTombstoning(t *testing.T) {
+func TestVerifyRecapWindowLeavesOutDeletedMessagesWithoutChangingThem(t *testing.T) {
 	f := newReuseTestFixture(t)
 	f.storeHistories()
 	f.reloadHistories()
 
 	first := f.window()
-	verifier := &fakeVerifier{
-		deleted:    []int64{103, 110},
-		tombstoner: f.model,
-		// A message sent meanwhile is read with the window, unchecked.
-		whileChecking: func() {
-			require.NoError(t, f.model.SaveOneTelegramChatHistory(newEditTestMessage(f.chatID, 116, "message 116")))
+	stored := storedHistory(t, f.chatID, 103)
+	verifier := &fakeVerifier{deleted: []int64{110, 103}}
 
-			// Writes stamped in the millisecond of a snapshot count as later.
-			for time.Now().UnixMilli() <= storedHistory(t, f.chatID, 116).UpdatedAt {
-				time.Sleep(time.Millisecond)
-			}
-		},
-	}
-
-	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, first)
+	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, first)
 
 	assert.Equal(t, 1, verifier.calls)
-	assert.Equal(t, append(lo.Without(lo.RangeFrom[int64](101, 15), 103, 110), 116), windowMessageIDsOf(verified))
-	assert.Greater(t, verified.SnapshotAt, storedHistory(t, f.chatID, 103).UpdatedAt, "the snapshot follows the tombstones")
+	assert.Equal(t, lo.Without(lo.RangeFrom[int64](101, 15), 103, 110), windowMessageIDsOf(verified))
+	assert.Equal(t, []int64{103, 110}, verified.DroppedMessageIDs)
+	assert.Equal(t, first.SnapshotAt, verified.SnapshotAt, "the snapshot stays the time of the read")
 
-	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil)
-
-	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, verified)
-	require.NoError(t, err)
-
-	f.reloadHistories()
-	assert.Equal(t, []string{logID.String()}, candidateIDs(t, f), "a recap of the verified window can be reused")
+	// The rows are left as they are, so the next window checks them again.
+	after := storedHistory(t, f.chatID, 103)
+	assert.Equal(t, stored.Text, after.Text)
+	assert.Equal(t, stored.UpdatedAt, after.UpdatedAt)
+	assert.Equal(t, lo.RangeFrom[int64](101, 15), windowMessageIDs(t, f.chatID))
 }
 
-func TestVerifyRecapWindowKeepsTheSnapshotWhenTombstoningFails(t *testing.T) {
-	f := newReuseTestFixture(t)
-	f.storeHistories()
-	f.reloadHistories()
+func TestDroppedMessageIDsMatchesRowsNotMessageIDs(t *testing.T) {
+	row := func(messageID int64) *ent.ChatHistories { return &ent.ChatHistories{MessageID: messageID} }
 
-	first := f.window()
-	verifier := &fakeVerifier{deleted: []int64{103}}
+	// Message 3 has two rows, as edits and media rewrites may keep. Row
+	// carried5 was carried over from a basic group and shares its ID with
+	// message 5 of the supergroup, which was left out.
+	first3, second3, carried5, sent5, kept6 := row(3), row(3), row(5), row(5), row(6)
+	histories := []*ent.ChatHistories{first3, second3, carried5, sent5, kept6, nil}
 
-	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, first)
-
-	assert.Equal(t, lo.Without(lo.RangeFrom[int64](101, 15), 103), windowMessageIDsOf(verified), "a second read would bring the deleted message back")
-	assert.Equal(t, first.SnapshotAt, verified.SnapshotAt)
-	assert.Equal(t, "message 103", storedHistory(t, f.chatID, 103).Text)
-}
-
-func TestVerifyRecapWindowLeavesOutDeletedMessagesTheTombstonesMissed(t *testing.T) {
-	f := newReuseTestFixture(t)
-	f.storeHistories()
-	f.reloadHistories()
-
-	verifier := &fakeVerifier{deleted: []int64{103}, tombstoner: f.model, missTombstones: true}
-
-	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, f.window())
-
-	assert.Equal(t, lo.Without(lo.RangeFrom[int64](101, 15), 103), windowMessageIDsOf(verified))
-	assert.GreaterOrEqual(t, verified.SnapshotAt, f.snapshotAt, "the window was read again")
+	assert.Equal(t, []int64{3, 5}, droppedMessageIDs(histories, []*ent.ChatHistories{carried5, kept6}))
+	assert.Empty(t, droppedMessageIDs(histories, histories))
 }
 
 func TestVerifyRecapWindowKeepsTheWindowWhenCheckingFails(t *testing.T) {
@@ -258,35 +208,40 @@ func TestVerifyRecapWindowKeepsTheWindowWhenCheckingFails(t *testing.T) {
 	f.reloadHistories()
 
 	first := f.window()
-	verifier := &fakeVerifier{deleted: []int64{103}, tombstoner: f.model, checkErr: errors.New("FLOOD_WAIT beyond the budget")}
+	verifier := &fakeVerifier{deleted: []int64{103}, checkErr: errors.New("FLOOD_WAIT beyond the budget")}
 
-	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, first)
+	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, first)
 
 	assert.Equal(t, first, verified)
+	assert.Nil(t, verified.DroppedMessageIDs)
 	assert.Equal(t, "message 103", storedHistory(t, f.chatID, 103).Text)
 }
 
 func TestVerifyRecapWindowCanEmptyTheWindow(t *testing.T) {
 	f := newReuseTestFixture(t)
-	f.storeHistories()
-	f.reloadHistories()
 
-	verifier := &fakeVerifier{deleted: lo.RangeFrom[int64](101, 15), tombstoner: f.model}
+	verifier := &fakeVerifier{deleted: lo.RangeFrom[int64](101, 15)}
 
-	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, f.window())
+	verified := f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, f.window())
 
 	assert.Empty(t, verified.Histories)
+	assert.Equal(t, lo.RangeFrom[int64](101, 15), verified.DroppedMessageIDs)
 }
 
 func TestVerifyRecapWindowWithoutAVerifierOrMessages(t *testing.T) {
 	f := newReuseTestFixture(t)
-	verifier := &fakeVerifier{deleted: []int64{103}, tombstoner: f.model}
+	verifier := &fakeVerifier{deleted: []int64{103}}
 
-	assert.Equal(t, f.window(), f.model.VerifyRecapWindow(context.Background(), nil, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, f.window()))
+	assert.Equal(t, f.window(), f.model.VerifyRecapWindow(context.Background(), nil, f.chatID, telegram.ChatTypeSuperGroup, f.window()))
 
 	empty := RecapWindow{SnapshotAt: f.snapshotAt}
-	assert.Equal(t, empty, f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, time.Hour, empty))
+	assert.Equal(t, empty, f.model.VerifyRecapWindow(context.Background(), verifier, f.chatID, telegram.ChatTypeSuperGroup, empty))
 	assert.Zero(t, verifier.calls)
+
+	// Nothing deleted leaves the window as it was read.
+	nothingDeleted := &fakeVerifier{deleted: []int64{999}}
+	assert.Equal(t, f.window(), f.model.VerifyRecapWindow(context.Background(), nothingDeleted, f.chatID, telegram.ChatTypeSuperGroup, f.window()))
+	assert.Equal(t, 1, nothingDeleted.calls)
 }
 
 func TestMessageStoredDuringAWindowReadIsStampedAfterItsSnapshot(t *testing.T) {
