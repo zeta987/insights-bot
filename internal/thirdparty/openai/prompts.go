@@ -104,7 +104,20 @@ const recapFactCheckSystemInstructions = `Verify consequential, time-sensitive p
 Check that the source, person, event, and publication date fit the claim. Call it confirmed only when reliable evidence directly supports it. Call it false only when a reliable source explicitly refutes it or establishes a conflicting fact at or after the time claimed. If someone says a public figure died today and the sources only show an appearance yesterday, the death claim remains unconfirmed. When available evidence cannot establish a verdict, attribute the claim to the conversation and say that reliable sources have yet to confirm it, or omit it.
 Keep the established voice and format. Mention a reliable source by name when reporting a verified correction, and include only the evidence needed to explain that correction. Preserve any verification result, attribution, and uncertainty when reusing or condensing a recap.`
 
-// new-api matches the literal trigger in the final user message to enable Gemini tools.
+// The new-api gateway attaches web search and page reading to a request when
+// its last user message contains a trigger word such as 上網 or 搜索. Requests
+// built from chat text therefore carry that text in an earlier message and end
+// with one of the fixed instructions below, so only the bot decides whether
+// the model gets web tools. The fixed instructions must stay free of trigger
+// words; recapFactCheckUserInstruction is the only place that adds one.
+const (
+	recapFinalInstruction                = "Write the recap requested above."
+	recapMergeFinalInstruction           = "Write the merged recap requested above."
+	condensedFinalInstruction            = "Write the overview requested above."
+	checkCondensedOutputFinalInstruction = "Rewrite the summary above as requested."
+	checkDetailedRecapFinalInstruction   = "Report the lines to delete as JSON, following the system instructions."
+)
+
 const recapFactCheckUserInstruction = "\n\nIf web tools are available, use 上網 (web search and reading) to verify consequential, time-sensitive public claims before stating them as facts. Keep the existing recap style and format."
 
 var ChatHistorySummarizationUserPrompt = lo.Must(template.New("chat histories summarization prompt").Parse(`<chat_history>

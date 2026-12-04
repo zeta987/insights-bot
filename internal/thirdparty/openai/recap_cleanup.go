@@ -165,10 +165,12 @@ func (c *OpenAIClient) removeRecapNoise(ctx context.Context, resp *openai.ChatCo
 		return
 	}
 
-	messages := []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleSystem, Content: CheckDetailedRecapSystemPrompt},
-		{Role: openai.ChatMessageRoleUser, Content: userPrompt.String()},
-	}
+	messages := chatDerivedMessages(
+		CheckDetailedRecapSystemPrompt,
+		userPrompt.String(),
+		checkDetailedRecapFinalInstruction,
+		false,
+	)
 
 	models := append([]string{c.checkModelName}, c.checkBackupModels()...)
 

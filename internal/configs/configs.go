@@ -78,6 +78,8 @@ const (
 	EnvChatHistoriesSummarizationLanguage = "CHAT_HISTORIES_SUMMARIZATION_LANGUAGE"
 	// Manual recaps reuse earlier recaps of the same window unless this is "0" or "false".
 	EnvChatHistoriesRecapReuseEnabled = "CHAT_HISTORIES_RECAP_REUSE_ENABLED"
+	// Recap models may search the web and read pages to verify public claims unless this is "0" or "false".
+	EnvRecapFactCheckEnabled = "RECAP_FACT_CHECK_ENABLED"
 
 	// Media understanding: recording media messages and describing them with a model.
 	EnvMediaUnderstandingEnabled         = "MEDIA_UNDERSTANDING_ENABLED"
@@ -165,6 +167,9 @@ type SectionOpenAI struct {
 	// ChatHistoriesRecapReuseEnabled lets manual recaps merge earlier recaps
 	// of the same chat instead of summarizing every message again.
 	ChatHistoriesRecapReuseEnabled bool
+	// RecapFactCheckEnabled lets recap models use the gateway's web search
+	// and page reading to verify consequential public claims.
+	RecapFactCheckEnabled bool
 }
 
 // SectionMediaUnderstanding controls how media messages enter chat histories.
@@ -342,6 +347,7 @@ func NewConfig() func() (*Config, error) {
 				EnableVerbosePayloadLogs:            getEnv(EnvOpenAIVerbosePayloadLogs) == "true" || getEnv(EnvOpenAIVerbosePayloadLogs) == "1",
 				ChatHistoriesSummarizationLanguage:  getEnv(EnvChatHistoriesSummarizationLanguage),
 				ChatHistoriesRecapReuseEnabled:      parseEnabledByDefault(getEnv(EnvChatHistoriesRecapReuseEnabled)),
+				RecapFactCheckEnabled:               parseEnabledByDefault(getEnv(EnvRecapFactCheckEnabled)),
 			},
 			Pinecone: SectionPinecone{
 				ProjectName: getEnv(EnvPineconeProjectName),

@@ -86,16 +86,12 @@ func (c *OpenAIClient) MergeChatHistoriesRecaps(ctx context.Context, recaps []st
 		return nil, err
 	}
 
-	messages := []openai.ChatCompletionMessage{
-		{
-			Role:    openai.ChatMessageRoleSystem,
-			Content: c.recapSystemPrompt(ChatHistoriesRecapMergeSystemPrompt),
-		},
-		{
-			Role:    openai.ChatMessageRoleUser,
-			Content: sb.String() + recapFactCheckUserInstruction,
-		},
-	}
+	messages := chatDerivedMessages(
+		c.recapSystemPrompt(ChatHistoriesRecapMergeSystemPrompt),
+		sb.String(),
+		recapMergeFinalInstruction,
+		c.recapFactCheckEnabled,
+	)
 
 	return c.completeRecap(ctx, "recap_merge", "Merge Chat Histories Recaps", messages)
 }

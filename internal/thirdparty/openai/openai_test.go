@@ -243,8 +243,9 @@ func TestRecapGenerationSendsCurrentYearAndWebSearchTrigger(t *testing.T) {
 		Config: &configs.Config{
 			TimezoneShiftSeconds: 8 * 60 * 60,
 			OpenAI: configs.SectionOpenAI{
-				Host:      server.URL,
-				ModelName: "recap-model",
+				Host:                  server.URL,
+				ModelName:             "recap-model",
+				RecapFactCheckEnabled: true,
 			},
 		},
 		Logger: client.logger,
@@ -268,18 +269,21 @@ func TestRecapGenerationSendsCurrentYearAndWebSearchTrigger(t *testing.T) {
 		request := <-requests
 
 		t.Run(name, func(t *testing.T) {
-			require.Len(t, request.Messages, 2)
-			system, user := request.Messages[0], request.Messages[1]
+			require.Len(t, request.Messages, 3)
+			system, chat, final := request.Messages[0], request.Messages[1], request.Messages[2]
 			require.Equal(t, goopenai.ChatMessageRoleSystem, system.Role)
-			require.Equal(t, goopenai.ChatMessageRoleUser, user.Role)
-			require.Contains(t, user.Content, history)
-			require.Regexp(t, `上網|聯網|联网|搜尋|搜索`, user.Content)
+			require.Equal(t, goopenai.ChatMessageRoleUser, chat.Role)
+			require.Equal(t, goopenai.ChatMessageRoleUser, final.Role)
+			require.Contains(t, chat.Content, history)
+			require.NotContains(t, final.Content, history)
+			require.Contains(t, final.Content, "上網")
 
 			year := regexp.MustCompile(`(?m)^Current year: (\d{4})\.$`).FindStringSubmatch(system.Content)
 			require.Len(t, year, 2)
 			require.Contains(t, []string{strconv.Itoa(startedYear), strconv.Itoa(finishedYear)}, year[1])
 			require.NotRegexp(t, `\d{4}-\d\d-\d\d`, system.Content)
-			require.NotContains(t, user.Content, "Current year:")
+			require.NotContains(t, chat.Content, "Current year:")
+			require.NotContains(t, final.Content, "Current year:")
 		})
 	}
 }

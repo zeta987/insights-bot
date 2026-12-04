@@ -32,9 +32,10 @@ func TestMergeChatHistoriesRecapsSendsPartsAndKeepsMarkers(t *testing.T) {
 
 		require.NoError(t, json.NewDecoder(request.Body).Decode(&payload))
 		require.Equal(t, "primary-model", payload.Model)
-		require.Len(t, payload.Messages, 2)
+		require.Len(t, payload.Messages, 3)
 		require.Contains(t, payload.Messages[0].Content, ChatHistoriesRecapMergeSystemPrompt)
-		require.Regexp(t, `上網|聯網|联网|搜尋|搜索`, payload.Messages[1].Content)
+		require.Contains(t, payload.Messages[2].Content, "上網")
+		require.NotContains(t, payload.Messages[2].Content, "Part 1 of 2")
 		require.Contains(t, payload.Messages[1].Content, "Traditional Chinese")
 		require.Contains(t, payload.Messages[1].Content, "Part 1 of 2:\n## Earlier\n\n- Old decision {{tg-ref:1}}")
 		require.Contains(t, payload.Messages[1].Content, "Part 2 of 2:\n## Newer\n\n- New decision {{tg-ref:3}}")
@@ -51,10 +52,11 @@ func TestMergeChatHistoriesRecapsSendsPartsAndKeepsMarkers(t *testing.T) {
 	config := goopenai.DefaultConfig("test-secret")
 	config.BaseURL = server.URL + "/v1"
 	client := &OpenAIClient{
-		modelName:       "primary-model",
-		modelNameBackup: "primary-model",
-		client:          goopenai.NewClientWithConfig(config),
-		limiter:         ratelimit.New(1000),
+		modelName:             "primary-model",
+		modelNameBackup:       "primary-model",
+		recapFactCheckEnabled: true,
+		client:                goopenai.NewClientWithConfig(config),
+		limiter:               ratelimit.New(1000),
 	}
 
 	trace := &RecapExecutionTrace{}

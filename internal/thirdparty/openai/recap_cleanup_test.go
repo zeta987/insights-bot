@@ -88,7 +88,8 @@ func newRecapCleanupClient(t *testing.T, fixture *recapCleanupFixture) *OpenAICl
 		case "detailBackup":
 			content = fixture.backupRecap
 		case "checkModel":
-			checkPrompt := payload.Messages[len(payload.Messages)-1].Content
+			// The recap lines come before the fixed final instruction.
+			checkPrompt := payload.Messages[len(payload.Messages)-2].Content
 			fixture.checkPrompts = append(fixture.checkPrompts, checkPrompt)
 
 			// The scripted answer targets the primary recap; a backup recap is
