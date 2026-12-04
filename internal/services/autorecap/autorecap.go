@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/nekomeowww/fo"
@@ -20,6 +21,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/datastore"
 	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/models/tgchats"
+	"github.com/nekomeowww/insights-bot/internal/services/messageverify"
 	"github.com/nekomeowww/insights-bot/internal/services/recapdelivery"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
@@ -41,6 +43,7 @@ type NewAutoRecapParams struct {
 	Digger        *datastore.AutoRecapTimeCapsuleDigger
 	Config        *configsPkg.Config
 	I18n          *i18n.I18n
+	Verifier      messageverify.Verifier
 }
 
 type AutoRecapService struct {
@@ -49,6 +52,8 @@ type AutoRecapService struct {
 	chathistories *chathistories.Model
 	tgchats       *tgchats.Model
 	i18n          *i18n.I18n
+	// verifier leaves messages deleted on Telegram out of recaps.
+	verifier messageverify.Verifier
 
 	digger  *datastore.AutoRecapTimeCapsuleDigger
 	started bool
@@ -87,6 +92,7 @@ func NewAutoRecapService() func(NewAutoRecapParams) (*AutoRecapService, error) {
 			digger:        params.Digger,
 			Config:        params.Config,
 			i18n:          params.I18n,
+			verifier:      params.Verifier,
 		}
 
 		service.digger.SetHandler(service.sendChatHistoriesRecapTimeCapsuleHandler)
@@ -231,18 +237,9 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	}
 
 	// 獲取聊天歷史
-	var histories []*ent.ChatHistories
-	var findErr error
+	windowDuration := time.Duration(hours) * time.Hour
 
-	switch hours {
-	case 6:
-		histories, findErr = m.chathistories.FindLast6HourChatHistories(chatID)
-	case 8:
-		histories, findErr = m.chathistories.FindLast8HourChatHistories(chatID)
-	case 12:
-		histories, findErr = m.chathistories.FindLast12HourChatHistories(chatID)
-	}
-
+	window, findErr := m.chathistories.FindRecapWindow(chatID, windowDuration)
 	if findErr != nil {
 		m.logger.Error(fmt.Sprintf("failed to find last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),
@@ -253,6 +250,11 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 		return
 	}
 
+	// Messages deleted on Telegram are left out before anything reads the
+	// window; the verifier keeps to its own time budget.
+	window = m.chathistories.VerifyRecapWindow(context.Background(), m.verifier, chatID, chatType, windowDuration, window)
+
+	histories := window.Histories
 	if len(histories) <= 5 {
 		m.logger.Warn("no enough chat histories")
 		return
@@ -266,7 +268,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	locale := chathistories.NewRecapLocale(m.i18n, m.tgchats.ResolveUILanguage(chatID))
 
 	// 生成摘要
-	_, summarizations, recapTrace, err := m.chathistories.SummarizeChatHistories(chatID, chatType, histories)
+	_, summarizations, recapTrace, err := m.chathistories.SummarizeRecapWindow(chatID, chatType, window)
 	if err != nil {
 		m.logger.Error(fmt.Sprintf("failed to summarize last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),

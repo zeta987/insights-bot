@@ -80,10 +80,10 @@ func countHistories(t *testing.T, chatID int64) int {
 func windowMessageIDs(t *testing.T, chatID int64) []int64 {
 	t.Helper()
 
-	histories, err := model.FindChatHistoriesByTimeBefore(chatID, time.Hour)
+	window, err := model.FindRecapWindow(chatID, time.Hour)
 	require.NoError(t, err)
 
-	return lo.Map(histories, func(history *ent.ChatHistories, _ int) int64 { return history.MessageID })
+	return lo.Map(window.Histories, func(history *ent.ChatHistories, _ int) int64 { return history.MessageID })
 }
 
 func TestUpdateOneTelegramChatHistoryTombstonesAnEditWithNothingToRecord(t *testing.T) {
@@ -263,6 +263,105 @@ func TestUpdateOneTelegramChatHistoryTombstonesAnEditItCannotCompose(t *testing.
 	assert.Equal(t, []int64{2}, windowMessageIDs(t, chatID))
 }
 
+// updateWithin runs an edit of subject and fails the test when it does not
+// return soon, as when it waits for a lock its composition holds.
+func updateWithin(t *testing.T, subject *Model, message *tgbotapi.Message) error {
+	t.Helper()
+
+	done := make(chan error, 1)
+
+	go func() { done <- subject.UpdateOneTelegramChatHistory(message) }()
+
+	return waitForResult(t, done, "the edit")
+}
+
+func TestUpdateOneTelegramChatHistoryHidesTheEarlierTextWhileComposing(t *testing.T) {
+	openAI := &openaimock.MockClient{}
+	composing := &Model{logger: model.logger, ent: model.ent, openAI: openAI, linkprev: model.linkprev, redis: model.redis}
+	chatID := newEditTestChat(t)
+
+	original := newEditTestMessage(chatID, 1, "secret before the edit")
+	require.NoError(t, composing.SaveOneTelegramChatHistory(original))
+
+	reply := newEditTestMessage(chatID, 2, "agreed")
+	reply.ReplyToMessage = original
+	require.NoError(t, composing.SaveOneTelegramChatHistory(reply))
+
+	markHistoriesUpdatedAt(t, chatID, 1)
+
+	// Texts of 300 runes or more are summarized before they are stored; the
+	// window is read while that runs.
+	longText := strings.Repeat("長", 300)
+
+	var (
+		during  RecapWindow
+		readErr error
+	)
+
+	openAI.SummarizeOneChatHistoryStub = func(context.Context, string) (*goopenai.ChatCompletionResponse, error) {
+		during, readErr = composing.FindRecapWindow(chatID, time.Hour)
+
+		return completion("長文摘要"), nil
+	}
+
+	edited := *original
+	edited.Text = longText
+	edited.EditDate = original.Date + 10
+	require.NoError(t, updateWithin(t, composing, &edited))
+	require.NoError(t, readErr)
+
+	require.Len(t, during.Histories, 2)
+	assert.Equal(t, []string{longText, "agreed"}, historyTexts(during.Histories), "the earlier text is gone before the text is composed")
+	assert.Equal(t, longText, during.Histories[1].RepliedToText)
+	assert.Greater(t, during.Histories[0].UpdatedAt, int64(1))
+
+	editedRow := storedHistory(t, chatID, 1)
+	assert.Equal(t, "長文摘要", editedRow.Text)
+	assert.GreaterOrEqual(t, editedRow.UpdatedAt, during.SnapshotAt, "a recap of the provisional text is not reused")
+	assert.Equal(t, "長文摘要", storedHistory(t, chatID, 2).RepliedToText)
+	assert.Equal(t, int64(1), storedHistory(t, chatID, 2).UpdatedAt)
+}
+
+func TestUpdateOneTelegramChatHistoryHandsTheProvisionalVersionToAQueuedJob(t *testing.T) {
+	mediaModel, mock, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "一隻橘貓", nil }, nil)
+	chatID := newEditTestChat(t)
+
+	// The job is queued with the first version; the enricher is not started.
+	message := newMediaTestMessage(chatID, 1)
+	message.Photo = []tgbotapi.PhotoSize{{FileID: "cat.jpg", FileUniqueID: uniqueMediaID(), Width: 800, Height: 600}}
+	message.Caption = "秘密的第一版"
+	require.NoError(t, mediaModel.SaveOneTelegramChatHistory(message))
+
+	edited := *message
+	edited.Caption = strings.Repeat("改", 300)
+	edited.EditDate = message.Date + 10
+
+	var (
+		queuedVersion *tgbotapi.Message
+		rowDuring     *ent.ChatHistories
+		readErr       error
+	)
+
+	mock.SummarizeOneChatHistoryStub = func(context.Context, string) (*goopenai.ChatCompletionResponse, error) {
+		mediaModel.media.mu.Lock()
+		queuedVersion = mediaModel.media.latest[messageQueueKey(message)]
+		mediaModel.media.mu.Unlock()
+
+		rowDuring, readErr = model.ent.ChatHistories.Query().
+			Where(chathistories.ChatID(chatID), chathistories.MessageID(1)).
+			Only(context.Background())
+
+		return completion("第二版摘要"), nil
+	}
+
+	require.NoError(t, updateWithin(t, mediaModel, &edited))
+	require.NoError(t, readErr)
+
+	assert.Same(t, &edited, queuedVersion, "the queued job describes the edited version from the provisional write on")
+	assert.Equal(t, "[photo] "+strings.Repeat("改", 300), rowDuring.Text)
+	assert.Equal(t, "[photo] 第二版摘要", storedHistoryText(t, chatID, 1))
+}
+
 func TestMayHaveBeenRecordedDoesNotDependOnMediaUnderstanding(t *testing.T) {
 	mediaModel, _, _ := newMediaTestModel(t, func(openai.MediaDescriptionRequest) (string, error) { return "", nil }, nil)
 
@@ -415,10 +514,10 @@ func (f *reuseTestFixture) storeHistories() {
 func (f *reuseTestFixture) reloadHistories() {
 	f.t.Helper()
 
-	histories, err := f.model.FindChatHistoriesByTimeBefore(f.chatID, time.Hour)
+	window, err := f.model.FindRecapWindow(f.chatID, time.Hour)
 	require.NoError(f.t, err)
 
-	f.histories = histories
+	f.setWindow(window)
 }
 
 func (f *reuseTestFixture) edit(messageID int, text string) {
@@ -520,11 +619,12 @@ func TestRecapOfMessagesEditedWhileItIsGeneratedIsNotReused(t *testing.T) {
 		return completion("## 話題\n\n- 結論 {{tg-ref:3}}"), nil
 	}
 
-	logID, _, _, err := f.model.SummarizeChatHistories(f.chatID, telegram.ChatTypeSuperGroup, f.histories)
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.window())
 	require.NoError(t, err)
 
 	saved := f.savedRecap(logID)
-	assert.Less(t, saved.CreatedAt, storedHistory(t, f.chatID, 103).UpdatedAt, "a recap is stamped with the time its histories were read")
+	assert.Equal(t, f.snapshotAt, saved.CreatedAt, "a recap is stamped with the time its window was read")
+	assert.LessOrEqual(t, saved.CreatedAt, storedHistory(t, f.chatID, 103).UpdatedAt)
 
 	f.reloadHistories()
 	assert.Empty(t, candidateIDs(t, f))
@@ -554,7 +654,8 @@ func TestRecapAfterAFailedMergeIsStampedWithTheReadTime(t *testing.T) {
 	require.Equal(t, recapMergeAttempts, f.openAI.MergeChatHistoriesRecapsCallCount())
 
 	saved := f.savedRecap(result.LogID)
-	assert.Less(t, saved.CreatedAt, storedHistory(t, f.chatID, 112).UpdatedAt)
+	assert.Equal(t, f.snapshotAt, saved.CreatedAt)
+	assert.LessOrEqual(t, saved.CreatedAt, storedHistory(t, f.chatID, 112).UpdatedAt)
 
 	// The earlier recap does not cover message 112, so it stays reusable.
 	f.reloadHistories()

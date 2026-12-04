@@ -1,6 +1,7 @@
 package recap
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent"
 	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/models/tgchats"
+	"github.com/nekomeowww/insights-bot/internal/services/messageverify"
 	"github.com/nekomeowww/insights-bot/internal/services/recapdelivery"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
@@ -29,12 +31,15 @@ type NewCallbackQueryHandlerParams struct {
 	Logger        *logger.Logger
 	ChatHistories *chathistories.Model
 	TgChats       *tgchats.Model
+	Verifier      messageverify.Verifier
 }
 
 type CallbackQueryHandler struct {
 	logger        *logger.Logger
 	chatHistories *chathistories.Model
 	tgchats       *tgchats.Model
+	// verifier leaves messages deleted on Telegram out of manual recaps.
+	verifier messageverify.Verifier
 }
 
 func NewCallbackQueryHandler() func(NewCallbackQueryHandlerParams) *CallbackQueryHandler {
@@ -43,6 +48,7 @@ func NewCallbackQueryHandler() func(NewCallbackQueryHandlerParams) *CallbackQuer
 			logger:        param.Logger,
 			chatHistories: param.ChatHistories,
 			tgchats:       param.TgChats,
+			verifier:      param.Verifier,
 		}
 	}
 }
@@ -433,6 +439,10 @@ func (h *CallbackQueryHandler) handleCallbackQueryPin(c *tgbot.Context) (tgbot.R
 	return h.editConfigureMenu(c, msg, from.ID, c.T("commands.groups.recap.commands.configureRecap.status.pinOn"))
 }
 
+// manualRecapVerifyBudget is how long a manual recap waits for messages
+// deleted on Telegram to be found.
+const manualRecapVerifyBudget = 15 * time.Second
+
 // handleCallbackQuerySelectHours handles the callback query and sends a Rich Message recap.
 // Texts use the UI language of the summarized group, also when the recap is
 // requested from a private chat.
@@ -481,10 +491,23 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	// Convert hour (int64) to time.Duration
 	hourDuration := time.Duration(data.Hour) * time.Hour
-	histories, err := h.chatHistories.FindChatHistoriesByTimeBefore(data.ChatID, hourDuration)
+	window, err := h.chatHistories.FindRecapWindow(data.ChatID, hourDuration)
 	if err != nil {
 		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}
+
+	// Messages deleted on Telegram are left out before anything reads the
+	// window. Someone is waiting for this recap, so checking gets a shorter
+	// budget than automatic recaps.
+	if len(window.Histories) > 0 {
+		verifyCtx, cancel := context.WithTimeout(context.Background(), manualRecapVerifyBudget)
+		verifyChatType := telegram.ChatType(window.Histories[len(window.Histories)-1].ChatType)
+		window = h.chatHistories.VerifyRecapWindow(verifyCtx, h.verifier, data.ChatID, verifyChatType, hourDuration, window)
+
+		cancel()
+	}
+
+	histories := window.Histories
 	if len(histories) <= 5 {
 		errMessage := c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.notEnoughMessages", duration)
 		if data.RecapMode == tgchat.AutoRecapSendModeOnlyPrivateSubscriptions {
@@ -496,7 +519,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	chatType := telegram.ChatType(histories[len(histories)-1].ChatType)
 
-	recapResult, err := h.chatHistories.SummarizeChatHistoriesReusingRecaps(data.ChatID, chatType, histories)
+	recapResult, err := h.chatHistories.SummarizeRecapWindowReusingRecaps(data.ChatID, chatType, window)
 	if err != nil {
 		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}

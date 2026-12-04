@@ -64,8 +64,8 @@ type Model struct {
 	redis    *datastore.Redis
 	// media is nil unless media understanding is enabled.
 	media *mediaEnricher
-	// historyWriteMu orders edits against tombstones when there is no media
-	// enricher; with one, its writeMu does that instead.
+	// historyWriteMu is the lock of lockHistoryWrites when there is no media
+	// enricher; with one, its writeMu is used instead.
 	historyWriteMu sync.Mutex
 }
 
@@ -279,7 +279,14 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 		return err
 	}
 
+	// Save stamps updated_at, so stamping and committing under the write lock
+	// keeps a recap window from missing a row stamped before its snapshot; see
+	// FindRecapWindow.
+	unlock := m.lockHistoryWrites()
 	telegramChatHistory, err := telegramChatHistoryCreate.Save(context.TODO())
+
+	unlock()
+
 	if err != nil {
 		return err
 	}
@@ -304,6 +311,11 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 // not reused, and an edit that leaves nothing to record turns the message
 // into a tombstone. The /recap_forwarded batch of a private chat keeps its
 // own copy, which is replaced or removed the same way.
+//
+// Composing the text to record can take seconds: link titles are fetched,
+// and long texts are summarized. A provisional text made without either
+// replaces the earlier one first, so recaps read meanwhile already miss what
+// the edit replaced, and the composed text replaces it after.
 func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if message == nil || message.Chat == nil {
 		return nil
@@ -316,41 +328,43 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 
 	chatID, messageID := message.Chat.ID, int64(message.MessageID)
 
+	provisional := m.provisionalHistoryText(message)
+	if provisional == "" {
+		return m.tombstoneEdit(message, nil)
+	}
+
+	// The composed text below replaces the provisional one, so a failure here
+	// only leaves the earlier text visible a little longer.
+	if err := m.syncPrivateForwardedReplayEdit(message, provisional); err != nil {
+		m.logger.Warn("failed to sync the provisional text of an edit to the private forwarded replay batch",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+			zap.Error(err),
+		)
+	}
+	if _, err := m.writeEditedHistory(message, provisional); err != nil {
+		m.logger.Warn("failed to store the provisional text of an edit",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+			zap.Error(err),
+		)
+	}
+
 	// Replies keep a copy of the message rendered without the forwarded-from
 	// prefix, so one composition serves both.
 	replyText, needsMedia, err := m.composeHistoryText(message, false)
 	if err != nil {
 		// The earlier text must not outlive the edit, even when the new one
 		// cannot be recorded.
-		return errors.Join(
-			err,
-			m.syncPrivateForwardedReplayEdit(message, ""),
-			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
-		)
+		return m.tombstoneEdit(message, err)
 	}
 	if replyText == "" {
-		m.logger.Debug("edited message has nothing to record, tombstoning it",
-			zap.Int64("chat_id", chatID),
-			zap.Int64("message_id", messageID),
-		)
-
-		return errors.Join(
-			m.syncPrivateForwardedReplayEdit(message, ""),
-			m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
-		)
+		return m.tombstoneEdit(message, nil)
 	}
 
 	batchErr := m.syncPrivateForwardedReplayEdit(message, replyText)
-	text := forwardPrefixed(message, replyText)
 
-	unlock := m.lockHistoryWrites()
-	// A message still waiting for media enrichment is described in this
-	// version by the queued job, which rewrites the text written here.
-	queued := m.media != nil && m.media.replaceIfQueued(message)
-	err = m.storeEditedHistory(chatID, messageID, text, replyText)
-
-	unlock()
-
+	queued, err := m.writeEditedHistory(message, replyText)
 	if err != nil {
 		return errors.Join(err, batchErr)
 	}
@@ -358,7 +372,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	m.logger.Debug("updated one message",
 		zap.Int64("chat_id", chatID),
 		zap.Int64("message_id", messageID),
-		zap.String("text", strings.ReplaceAll(text, "\n", " ")),
+		zap.String("text", strings.ReplaceAll(forwardPrefixed(message, replyText), "\n", " ")),
 	)
 
 	if needsMedia && !queued && m.media != nil {
@@ -366,6 +380,60 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	}
 
 	return batchErr
+}
+
+// provisionalHistoryText is the text an edited message is recorded with until
+// its text is composed, rendered without the forwarded-from prefix like
+// composeHistoryText: the marker of its media, without a description, and its
+// text or caption as sent. Making it calls nothing over the network. It is
+// empty only when composeHistoryText has nothing to record either.
+func (m *Model) provisionalHistoryText(message *tgbotapi.Message) string {
+	parts := make([]string, 0, 2)
+
+	if m.mediaEnabled() {
+		if media := m.messageMediaPart(message); media != nil {
+			parts = append(parts, media.render(""))
+		}
+	}
+
+	parts = append(parts, lo.Ternary(message.Caption != "", message.Caption, message.Text))
+
+	return strings.TrimSpace(strings.Join(lo.Compact(parts), " "))
+}
+
+// writeEditedHistory stores replyText, with the forwarded-from prefix, as the
+// edited text of message; see storeEditedHistory. It reports whether a queued
+// media enrichment job holds the message: the job then rewrites the text from
+// this version.
+func (m *Model) writeEditedHistory(message *tgbotapi.Message, replyText string) (bool, error) {
+	unlock := m.lockHistoryWrites()
+	defer unlock()
+
+	// Handing the version to a queued job before writing keeps the job from
+	// writing the text of an earlier version over this one.
+	queued := m.media != nil && m.media.replaceIfQueued(message)
+
+	return queued, m.storeEditedHistory(message.Chat.ID, int64(message.MessageID), forwardPrefixed(message, replyText), replyText)
+}
+
+// tombstoneEdit turns an edited message into a tombstone, in the database and
+// in the /recap_forwarded batch, because the edit left nothing to record or
+// its text could not be composed, as composeErr tells.
+func (m *Model) tombstoneEdit(message *tgbotapi.Message, composeErr error) error {
+	chatID, messageID := message.Chat.ID, int64(message.MessageID)
+
+	if composeErr == nil {
+		m.logger.Debug("edited message has nothing to record, tombstoning it",
+			zap.Int64("chat_id", chatID),
+			zap.Int64("message_id", messageID),
+		)
+	}
+
+	return errors.Join(
+		composeErr,
+		m.syncPrivateForwardedReplayEdit(message, ""),
+		m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+	)
 }
 
 // mayHaveBeenRecorded reports whether a stored copy of message can exist: it
@@ -435,33 +503,46 @@ func (m *Model) MigrateChatHistoriesOfChatFromChatIDToChatID(fromChatID, toChatI
 	return nil
 }
 
-func (m *Model) FindLastOneHourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, time.Hour)
+// RecapWindow is the messages a recap is written from, with the time they
+// were read.
+type RecapWindow struct {
+	// Histories are the recordable messages of the window, in message order.
+	Histories []*ent.ChatHistories
+	// SnapshotAt is the time in Unix milliseconds the window was read at. It
+	// becomes the created_at of a recap of the window: every edit or removal
+	// of a message that the read did not see is stamped at or after it, so
+	// the recap is not reused once one lands; see noMessageEditedSinceRecap.
+	// A zero SnapshotAt never allows reuse.
+	SnapshotAt int64
 }
 
-func (m *Model) FindLast6HourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, 6*time.Hour)
+// FindRecapWindow reads the recordable messages of a chat sent within before,
+// with the time of the read. Tombstones, the empty rows left by removed
+// messages and by edits with nothing to record, are left out.
+//
+// Every insert, edit and removal of a stored message stamps updated_at and
+// commits under lockHistoryWrites. The read holds that lock too and takes its
+// snapshot before the query starts, so a write the read cannot see is stamped
+// at or after the snapshot, however long the query or the write takes.
+func (m *Model) FindRecapWindow(chatID int64, before time.Duration) (RecapWindow, error) {
+	unlock := m.lockHistoryWrites()
+	defer unlock()
+
+	return m.findRecapWindowLocked(chatID, before)
 }
 
-func (m *Model) FindLast8HourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, 8*time.Hour)
-}
-
-func (m *Model) FindLast12HourChatHistories(chatID int64) ([]*ent.ChatHistories, error) {
-	return m.FindChatHistoriesByTimeBefore(chatID, 12*time.Hour)
-}
-
-// FindChatHistoriesByTimeBefore returns the recordable messages of a chat sent
-// within before. Tombstones, the empty rows left by removed messages and by
-// edits with nothing to record, are left out.
-func (m *Model) FindChatHistoriesByTimeBefore(chatID int64, before time.Duration) ([]*ent.ChatHistories, error) {
+// findRecapWindowLocked is FindRecapWindow for callers that hold
+// lockHistoryWrites.
+func (m *Model) findRecapWindowLocked(chatID int64, before time.Duration) (RecapWindow, error) {
 	m.logger.Info("querying chat histories", zap.Int64("chat_id", chatID))
 
-	telegramChatHistories, err := m.ent.ChatHistories.
+	now := time.Now()
+
+	histories, err := m.ent.ChatHistories.
 		Query().
 		Where(
 			chathistories.ChatID(chatID),
-			chathistories.ChattedAtGT(time.Now().Add(-before).UnixMilli()),
+			chathistories.ChattedAtGT(now.Add(-before).UnixMilli()),
 			chathistories.TextNEQ(""),
 		).
 		Order(
@@ -469,10 +550,73 @@ func (m *Model) FindChatHistoriesByTimeBefore(chatID int64, before time.Duration
 		).
 		All(context.TODO())
 	if err != nil {
-		return make([]*ent.ChatHistories, 0), err
+		return RecapWindow{Histories: make([]*ent.ChatHistories, 0)}, err
 	}
 
-	return telegramChatHistories, nil
+	return RecapWindow{Histories: histories, SnapshotAt: now.UnixMilli()}, nil
+}
+
+// MessageVerifier finds recorded messages that were deleted on Telegram. It
+// has the method of messageverify.Verifier, which implements it; that package
+// imports this one.
+type MessageVerifier interface {
+	// RemoveDeleted returns the histories whose messages still exist, and
+	// tombstones the deleted ones. The returned slice is safe to write a
+	// recap from even with an error.
+	RemoveDeleted(ctx context.Context, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error)
+}
+
+// VerifyRecapWindow leaves out of window the messages verifier reports
+// deleted on Telegram. window was read by FindRecapWindow for chatID and
+// before; call this right after the read, before looking for recaps to reuse
+// or summarizing. A nil verifier keeps every message.
+//
+// Deleted messages are tombstoned, which stamps them after window.SnapshotAt
+// and would keep a recap of window from ever being reused, so the window is
+// read again, once, for a fresh snapshot, and the messages reported deleted
+// stay out of it. Messages that arrived since are not checked. Errors are
+// logged, not returned: when checking fails the window is
+// kept as it is, and when only tombstoning or the second read fails, the
+// deleted messages are left out and the first snapshot is kept.
+func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier, chatID int64, chatType telegram.ChatType, before time.Duration, window RecapWindow) RecapWindow {
+	if verifier == nil || len(window.Histories) == 0 {
+		return window
+	}
+
+	kept, err := verifier.RemoveDeleted(ctx, chatID, chatType, window.Histories)
+	if err != nil {
+		m.logger.Warn("failed to check a recap window for messages deleted on telegram",
+			zap.Int64("chat_id", chatID),
+			zap.String("chat_type", string(chatType)),
+			zap.Error(err),
+		)
+	}
+
+	verified := RecapWindow{Histories: kept, SnapshotAt: window.SnapshotAt}
+	// Without tombstones the deleted messages would be read again.
+	if err != nil || len(kept) >= len(window.Histories) {
+		return verified
+	}
+
+	reread, err := m.FindRecapWindow(chatID, before)
+	if err != nil {
+		m.logger.Warn("failed to read a recap window again after leaving out deleted messages",
+			zap.Int64("chat_id", chatID),
+			zap.Error(err),
+		)
+
+		return verified
+	}
+
+	// Tombstones keep the deleted messages out of the second read; a row the
+	// tombstoning missed is left out here all the same.
+	messageID := func(history *ent.ChatHistories) (int64, bool) { return history.MessageID, true }
+	isKept := lo.SliceToMap(kept, messageID)
+	isDeleted := lo.SliceToMap(lo.Reject(window.Histories, func(history *ent.ChatHistories, _ int) bool { return isKept[history.MessageID] }), messageID)
+
+	reread.Histories = lo.Reject(reread.Histories, func(history *ent.ChatHistories, _ int) bool { return isDeleted[history.MessageID] })
+
+	return reread
 }
 
 func formatFullNameAndUsername(fullName, username string) string {
@@ -531,28 +675,18 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 	return strings.Join(lines, "\n"), nextVirtualID
 }
 
-// recapSnapshotMargin covers the gap between the updated_at an edit or a
-// removal stamps and the commit of its transaction: histories read in that
-// gap still carry the earlier text.
-const recapSnapshotMargin = time.Second
-
-// recapSnapshotAt returns the created_at of a recap of histories read just
-// now. A recap is reused only while none of its messages has updated_at at or
-// after its created_at, so stamping the time the histories were read, instead
-// of the time the recap was saved, keeps edits made while the recap was
-// generated from leaving pre-edit text reusable.
-func recapSnapshotAt() int64 {
-	return time.Now().Add(-recapSnapshotMargin).UnixMilli()
+// SummarizeRecapWindow summarizes the messages of window and saves the recap,
+// stamped with the time the window was read; see RecapWindow.SnapshotAt.
+func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, window RecapWindow) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories)
 }
 
-// SummarizeChatHistories summarizes histories and saves the recap. Callers
-// read histories right before calling, with no network call in between.
-func (m *Model) SummarizeChatHistories(chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
-	return m.summarizeChatHistoriesAt(recapSnapshotAt(), chatID, chatType, histories)
-}
-
-// summarizeChatHistoriesAt is SummarizeChatHistories for histories whose
-// snapshot time was taken by the caller; see recapSnapshotAt.
+// summarizeChatHistoriesAt summarizes histories and saves the recap with
+// created_at snapshotAt, the time histories were read. A recap is reused only
+// while none of its messages has updated_at at or after its created_at, so
+// stamping the read time, instead of the time the recap was saved, keeps
+// edits made while the recap was generated from leaving pre-edit text
+// reusable.
 func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
 	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories)

@@ -21,8 +21,9 @@ import (
 // have empty text. Tombstones are final; no later edit or media rewrite puts
 // text back into one.
 
-// lockHistoryWrites serializes edits, tombstones and media rewrites of stored
-// messages, and returns the unlock function.
+// lockHistoryWrites serializes inserts, edits, tombstones and media rewrites
+// of stored messages with the reads of recap windows, and returns the unlock
+// function. Writes that stamp updated_at do so and commit while holding it.
 func (m *Model) lockHistoryWrites() func() {
 	if m.media != nil {
 		m.media.writeMu.Lock()

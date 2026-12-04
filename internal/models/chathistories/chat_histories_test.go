@@ -175,7 +175,7 @@ func TestUpdateOneTelegramChatHistory(t *testing.T) {
 	assert.Equal(message.Text, chatHistory.Text)
 }
 
-func TestFindLastOneHourChatHistories(t *testing.T) {
+func TestFindRecapWindow(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -226,13 +226,16 @@ func TestFindLastOneHourChatHistories(t *testing.T) {
 	err = model.SaveOneTelegramChatHistory(message3)
 	require.NoError(err)
 
-	histories, err := model.FindLastOneHourChatHistories(chatID)
+	before := time.Now().UnixMilli()
+	window, err := model.FindRecapWindow(chatID, time.Hour)
 	require.NoError(err)
-	require.Len(histories, 3)
+	require.Len(window.Histories, 3)
 
-	assert.Equal([]int64{1, 2, 3}, lo.Map(histories, func(item *ent.ChatHistories, _ int) int64 {
+	assert.Equal([]int64{1, 2, 3}, lo.Map(window.Histories, func(item *ent.ChatHistories, _ int) int64 {
 		return item.MessageID
 	}))
+	assert.GreaterOrEqual(window.SnapshotAt, before)
+	assert.LessOrEqual(window.SnapshotAt, time.Now().UnixMilli())
 }
 
 func TestBuildRichRecapPromptUsesVirtualIDsWithoutMutatingHistories(t *testing.T) {
