@@ -148,7 +148,7 @@ func (d *Dispatcher) dispatchMessage(c *Context) {
 			lo.Ternary(c.Update.Message.Text == "", "<empty or contains medias>", c.Update.Message.Text)),
 		)
 	}
-	if c.Update.Message.Command() != "" {
+	if c.Update.Message.Command() != "" && commandIsForThisBot(c.Update.Message, c.botUserName()) {
 		d.dispatchInGoroutine(func() {
 			for cmd, f := range d.commandHandlers {
 				if c.Update.Message.Command() == cmd {
@@ -157,6 +157,18 @@ func (d *Dispatcher) dispatchMessage(c *Context) {
 			}
 		})
 	}
+}
+
+// commandIsForThisBot reports whether a command names no bot, as in /recap,
+// or names this one, as in /recap@this_bot. A group delivers /recap@other_bot
+// to every bot that reads its messages, and only other_bot should answer it.
+func commandIsForThisBot(message *tgbotapi.Message, botUserName string) bool {
+	_, target, addressed := strings.Cut(message.CommandWithAt(), "@")
+	if !addressed || botUserName == "" {
+		return true
+	}
+
+	return strings.EqualFold(target, botUserName)
 }
 
 func (d *Dispatcher) OnChannelPost(handler Handler) {

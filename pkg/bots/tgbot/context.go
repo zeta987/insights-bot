@@ -84,6 +84,16 @@ func NewContext(bot *tgbotapi.BotAPI, update tgbotapi.Update, logger *logger.Log
 	}
 }
 
+// botUserName is the username of the bot the context belongs to, or empty
+// when the context has no bot.
+func (c *Context) botUserName() string {
+	if c.Bot == nil || c.Bot.BotAPI == nil {
+		return ""
+	}
+
+	return c.Bot.Self.UserName
+}
+
 func (c *Context) UpdateType() UpdateType {
 	switch {
 	case c.Update.Message != nil:
