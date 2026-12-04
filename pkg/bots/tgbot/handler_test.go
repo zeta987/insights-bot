@@ -73,6 +73,52 @@ func TestProcessExceptionErrorEditKeepsReplyMarkupAndParseMode(t *testing.T) {
 	}
 }
 
+func TestProcessExceptionErrorSkipsAnEditThatChangesNothing(t *testing.T) {
+	l, i := newLanguageTestDeps(t)
+
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("On", "on")),
+	)
+	other := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Off", "off")),
+	)
+
+	// The menu already shows the failure, as after an earlier tap failed the
+	// same way; Telegram sends the text without its HTML tags.
+	menu := &tgbotapi.Message{
+		MessageID:   9,
+		Chat:        &tgbotapi.Chat{ID: -100, Type: "supergroup"},
+		Text:        "menu\n\nfailed",
+		ReplyMarkup: &keyboard,
+	}
+	c := NewContext(nil, callbackQueryUpdate(menu), l, i, nil)
+
+	resp := processError(c, NewExceptionError(errors.New("boom")).WithMessage("menu\n\n<b>failed</b>").WithEdit(menu).WithReplyMarkup(keyboard).WithParseModeHTML())
+	assert.Nil(t, resp)
+
+	// Another text or another keyboard is still edited in.
+	resp = processError(c, NewExceptionError(errors.New("boom")).WithMessage("menu\n\n<b>failed again</b>").WithEdit(menu).WithReplyMarkup(keyboard).WithParseModeHTML())
+	edit, ok := resp.(EditMessageResponse)
+	require.True(t, ok)
+	assert.Equal(t, "menu\n\n<b>failed again</b>", edit.textConfig.Text)
+
+	resp = processError(c, NewExceptionError(errors.New("boom")).WithMessage("menu\n\n<b>failed</b>").WithEdit(menu).WithReplyMarkup(other).WithParseModeHTML())
+	edit, ok = resp.(EditMessageResponse)
+	require.True(t, ok)
+	assert.Equal(t, &other, edit.textConfig.ReplyMarkup)
+}
+
+func TestEditShowsNothingNew(t *testing.T) {
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("On", "on")),
+	)
+
+	assert.True(t, editShowsNothingNew(&tgbotapi.Message{Text: "done"}, "<b>done</b>", nil))
+	assert.True(t, editShowsNothingNew(&tgbotapi.Message{Caption: "done"}, "done", &keyboard), "a message without a keyboard is compared by text")
+	assert.True(t, editShowsNothingNew(&tgbotapi.Message{Text: "done", ReplyMarkup: &keyboard}, "done", &keyboard))
+	assert.False(t, editShowsNothingNew(&tgbotapi.Message{Text: "done"}, "<b>other</b>", nil))
+}
+
 func TestProcessExceptionErrorReplyKeepsReplyMarkupAndParseMode(t *testing.T) {
 	l, i := newLanguageTestDeps(t)
 

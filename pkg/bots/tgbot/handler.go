@@ -40,6 +40,28 @@ func isErrorCanBeReplied(updateType UpdateType) bool {
 	}, updateType)
 }
 
+// editShowsNothingNew reports whether editing editMessage to text and
+// replyMarkup would show what it already shows, so that Telegram would only
+// refuse the edit with "message is not modified". Text is compared without
+// its HTML tags, with the text or the caption of the message. Keyboards are
+// compared by their first row, and only when both are set and have as many
+// rows.
+func editShowsNothingNew(editMessage *tgbotapi.Message, text string, replyMarkup *tgbotapi.InlineKeyboardMarkup) bool {
+	plainText := RemoveHTMLBlocksFromString(text)
+	if editMessage.Text != plainText && editMessage.Caption != plainText {
+		return false
+	}
+
+	current := editMessage.ReplyMarkup
+	if current == nil || replyMarkup == nil || len(current.InlineKeyboard) != len(replyMarkup.InlineKeyboard) || len(current.InlineKeyboard) == 0 {
+		return true
+	}
+
+	missing, added := lo.Difference(current.InlineKeyboard[0], replyMarkup.InlineKeyboard[0])
+
+	return len(missing) == 0 && len(added) == 0
+}
+
 func processMessageError(ctx *Context, chatID int64, msgError MessageError) Response {
 	if msgError.message == "" {
 		return nil
@@ -55,25 +77,7 @@ func processMessageError(ctx *Context, chatID int64, msgError MessageError) Resp
 			returns = returns.WithInlineReplyMarkup(*msgError.replyMarkup)
 		}
 
-		editMessageReplyMarkup := editMessage.ReplyMarkup
-		sourceReplyMarkup := msgError.replyMarkup
-
-		textIsTheSame := editMessage.Text == RemoveHTMLBlocksFromString(msgError.message) || editMessage.Caption == RemoveHTMLBlocksFromString(msgError.message)
-		inlineKeyboardsAreTheSame := true
-
-		if editMessageReplyMarkup != nil && sourceReplyMarkup != nil && len(editMessageReplyMarkup.InlineKeyboard) == len(sourceReplyMarkup.InlineKeyboard) {
-			for i := range editMessageReplyMarkup.InlineKeyboard {
-				diff1, diff2 := lo.Difference(
-					editMessageReplyMarkup.InlineKeyboard[i],
-					sourceReplyMarkup.InlineKeyboard[i],
-				)
-
-				inlineKeyboardsAreTheSame = !(len(diff1) != 0 || len(diff2) != 0)
-
-				break
-			}
-		}
-		if textIsTheSame && inlineKeyboardsAreTheSame {
+		if editShowsNothingNew(editMessage, msgError.message, msgError.replyMarkup) {
 			return nil
 		}
 
@@ -137,6 +141,12 @@ func processExceptionError(ctx *Context, chatID int64, e ExceptionError) Respons
 		message = ctx.T("system.errors.unexpected")
 	}
 	if e.editMessage != nil && e.editMessage.MessageID != 0 {
+		// A failure repeated on the same message already shows; editing it
+		// again would only fail with "message is not modified".
+		if editShowsNothingNew(e.editMessage, message, e.replyMarkup) {
+			return nil
+		}
+
 		// An edit without a reply markup removes the inline keyboard of the
 		// message, so a markup set on e is sent along to keep its buttons.
 		returns := NewEditMessageText(chatID, e.editMessage.MessageID, message)
