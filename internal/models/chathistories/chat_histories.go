@@ -316,7 +316,8 @@ func (m *Model) SaveOneTelegramChatHistory(message *tgbotapi.Message) error {
 // Composing the text to record can take seconds: link titles are fetched,
 // and long texts are summarized. A provisional text made without either
 // replaces the earlier one first, so recaps read meanwhile already miss what
-// the edit replaced, and the composed text replaces it after.
+// the edit replaced, and the composed text replaces it after, unless it is
+// the provisional text that was already stored.
 func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	if message == nil || message.Chat == nil {
 		return nil
@@ -336,14 +337,22 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 
 	// The composed text below replaces the provisional one, so a failure here
 	// only leaves the earlier text visible a little longer.
+	batchSynced := true
+
 	if err := m.syncPrivateForwardedReplayEdit(message, provisional); err != nil {
+		batchSynced = false
+
 		m.logger.Warn("failed to sync the provisional text of an edit to the private forwarded replay batch",
 			zap.Int64("chat_id", chatID),
 			zap.Int64("message_id", messageID),
 			zap.Error(err),
 		)
 	}
-	if _, err := m.writeEditedHistory(message, provisional); err != nil {
+
+	queued, err := m.writeEditedHistory(message, provisional)
+	stored := err == nil
+
+	if err != nil {
 		m.logger.Warn("failed to store the provisional text of an edit",
 			zap.Int64("chat_id", chatID),
 			zap.Int64("message_id", messageID),
@@ -363,11 +372,18 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 		return m.tombstoneEdit(message, nil)
 	}
 
-	batchErr := m.syncPrivateForwardedReplayEdit(message, replyText)
+	var batchErr error
+	if composedEditNeedsWrite(provisional, replyText, batchSynced) {
+		batchErr = m.syncPrivateForwardedReplayEdit(message, replyText)
+	}
 
-	queued, err := m.writeEditedHistory(message, replyText)
-	if err != nil {
-		return errors.Join(err, batchErr)
+	// A queued media job holds this version since the provisional write, so
+	// skipping the write keeps queued as that write reported it.
+	if composedEditNeedsWrite(provisional, replyText, stored) {
+		queued, err = m.writeEditedHistory(message, replyText)
+		if err != nil {
+			return errors.Join(err, batchErr)
+		}
 	}
 
 	m.logger.Debug("updated one message",
@@ -381,6 +397,14 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	}
 
 	return batchErr
+}
+
+// composedEditNeedsWrite reports whether the composed text of an edit still
+// has to be written after the provisional text: unless writing the
+// provisional text succeeded and the composed text is the same, as it is for
+// a message without links, long text or new media descriptions.
+func composedEditNeedsWrite(provisional, composed string, provisionalWritten bool) bool {
+	return !provisionalWritten || composed != provisional
 }
 
 // provisionalHistoryText is the text an edited message is recorded with until
