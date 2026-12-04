@@ -57,6 +57,9 @@ type Context struct {
 	languageMutex    sync.Mutex
 	languageResolver LanguageResolver
 	chatLanguages    map[int64]string
+	// language, when set, is the UI language of every text of the context,
+	// for texts made for no chat in particular, such as the command menu.
+	language string
 
 	abort bool
 
@@ -187,6 +190,10 @@ func (c *Context) SetLanguageResolver(resolver LanguageResolver) {
 //
 // The resolver is called lazily and at most once per chat per context.
 func (c *Context) Language() string {
+	if c.language != "" {
+		return c.language
+	}
+
 	chat := c.chat()
 	if chat == nil {
 		return i18n.DefaultUILanguage

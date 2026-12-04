@@ -462,7 +462,7 @@ func (d *Dispatcher) Dispatch(bot *tgbotapi.BotAPI, update tgbotapi.Update, ruei
 	case UpdateTypeMessage:
 		d.dispatchMessage(ctx)
 	case UpdateTypeEditedMessage:
-		d.Logger.Debug("edited message is not supported yet")
+		// Middlewares record edits; no handler acts on them.
 	case UpdateTypeChannelPost:
 		d.dispatchChannelPost(ctx)
 	case UpdateTypeEditedChannelPost:

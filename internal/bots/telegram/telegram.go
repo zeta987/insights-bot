@@ -86,6 +86,16 @@ func Run() func(bot *tgbot.BotService) error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		return bot.Start(ctx)
+		err := bot.Start(ctx)
+		if err != nil {
+			return err
+		}
+
+		// The command menu comes from the registered commands, so it never
+		// has to be kept in step with BotFather by hand. Setting it waits on
+		// Telegram, which startup does not need to.
+		go bot.SyncCommandMenu()
+
+		return nil
 	}
 }
