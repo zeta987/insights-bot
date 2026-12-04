@@ -7,11 +7,8 @@ import (
 	"time"
 
 	"github.com/redis/rueidis"
-	"github.com/samber/lo"
-	"go.uber.org/zap"
 
 	"github.com/nekomeowww/insights-bot/ent"
-	"github.com/nekomeowww/insights-bot/ent/chathistories"
 	"github.com/nekomeowww/insights-bot/pkg/types/redis"
 )
 
@@ -96,70 +93,4 @@ func (m *Model) FindChatMigration(ctx context.Context, chatID int64) (*ChatMigra
 	}
 
 	return &migration, nil
-}
-
-// TombstoneMigratedChatHistories clears the stored content of removed
-// messages of a supergroup the way TombstoneTelegramChatHistories does, but
-// only in rows sent after migration. A row carried over from the basic group
-// may have the same message ID as a removed message of the supergroup while
-// naming another message, so it is left alone, and so are the copies its
-// replies keep.
-func (m *Model) TombstoneMigratedChatHistories(chatID int64, migration ChatMigration, messageIDs []int64) error {
-	messageIDs = lo.Uniq(messageIDs)
-	if len(messageIDs) == 0 {
-		return nil
-	}
-
-	unlock := m.lockHistoryWrites()
-	defer unlock()
-
-	sentAfterMigration := chathistories.ChattedAtGT(migration.MigratedAt)
-
-	var tombstoned, replies int
-
-	err := m.withHistoriesTx(context.Background(), func(tx *ent.Tx) error {
-		var err error
-
-		tombstoned, err = tx.ChatHistories.
-			Update().
-			Where(
-				chathistories.ChatID(chatID),
-				chathistories.MessageIDIn(messageIDs...),
-				sentAfterMigration,
-			).
-			SetText("").
-			SetRepliedToText("").
-			SetUpdatedAt(time.Now().UnixMilli()).
-			Save(context.Background())
-		if err != nil {
-			return err
-		}
-
-		// replied_to_text is not part of any recap prompt, so replies are not
-		// marked edited.
-		replies, err = tx.ChatHistories.
-			Update().
-			Where(
-				chathistories.ChatID(chatID),
-				chathistories.RepliedToMessageIDIn(messageIDs...),
-				chathistories.RepliedToTextNEQ(""),
-				sentAfterMigration,
-			).
-			SetRepliedToText("").
-			Save(context.Background())
-
-		return err
-	})
-	if err != nil {
-		return err
-	}
-
-	m.logger.Debug("tombstoned chat histories of a migrated chat",
-		zap.Int64("chat_id", chatID),
-		zap.Int64s("message_ids", messageIDs),
-		zap.Int("tombstoned_rows", tombstoned),
-		zap.Int("cleared_replies", replies),
-	)
-
-	return nil
 }

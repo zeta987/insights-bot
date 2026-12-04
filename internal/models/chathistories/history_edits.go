@@ -15,11 +15,13 @@ import (
 )
 
 // A tombstone is a stored message whose content was cleared because the
-// message was removed, or edited until nothing recordable was left. The row
-// keeps its message ID and gets a fresh updated_at, so recaps written before
-// can tell the message changed, while recap windows skip it: only tombstones
-// have empty text. Tombstones are final; no later edit or media rewrite puts
-// text back into one.
+// message was edited until nothing recordable was left, or its edit could
+// not be recorded. The row keeps its message ID and gets a fresh updated_at,
+// so recaps written before can tell the message changed, while recap windows
+// skip it: only tombstones have empty text. Tombstones are final; no later
+// edit or media rewrite puts text back into one. Messages Telegram reports
+// deleted are not tombstoned, as that report cannot be trusted for good;
+// VerifyRecapWindow leaves them out of each recap instead.
 
 // lockHistoryWrites serializes inserts, edits, tombstones and media rewrites
 // of stored messages with the reads of recap windows, and returns the unlock
@@ -37,9 +39,8 @@ func (m *Model) lockHistoryWrites() func() {
 }
 
 // TombstoneTelegramChatHistories clears the stored content of messages of a
-// chat that were removed: their text, the copy of the message they replied
-// to, and the copy replies to them keep. Messages that were never recorded
-// are skipped.
+// chat: their text, the copy of the message they replied to, and the copy
+// replies to them keep. Messages that were never recorded are skipped.
 func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
 	messageIDs = lo.Uniq(messageIDs)
 	if len(messageIDs) == 0 {

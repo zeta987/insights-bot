@@ -174,13 +174,15 @@ func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatH
 }
 
 // noMessageEditedSinceRecap keeps recaps none of whose messages was edited or
-// removed since the recap's window was read, since such a recap may still
+// tombstoned since the recap's window was read, since such a recap may still
 // carry the earlier text. A recap's created_at is the snapshot of its window
 // (RecapWindow.SnapshotAt), and an edit stamped in that very millisecond may
-// have been written after the read, so it counts as later. Removed messages
-// stay as tombstones, so they are found here although recap windows leave
-// them out. After its insert, updated_at only moves on edits and removals;
-// media enrichment leaves it alone.
+// have been written after the read, so it counts as later. Tombstones stay
+// as rows, so they are found here although recap windows leave them out.
+// After its insert, updated_at only moves on edits and tombstones; media
+// enrichment leaves it alone. Messages Telegram reports deleted keep their
+// row as it was, so this does not find them; see
+// rejectRecapsCoveringMessages.
 func noMessageEditedSinceRecap() predicate.LogChatHistoriesRecap {
 	return func(s *sql.Selector) {
 		builder := sql.Dialect(s.Dialect())

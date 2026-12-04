@@ -523,10 +523,10 @@ type RecapWindow struct {
 }
 
 // FindRecapWindow reads the recordable messages of a chat sent within before,
-// with the time of the read. Tombstones, the empty rows left by removed
-// messages and by edits with nothing to record, are left out.
+// with the time of the read. Tombstones, the empty rows left by edits with
+// nothing to record, are left out.
 //
-// Every insert, edit and removal of a stored message stamps updated_at and
+// Every insert, edit and tombstone of a stored message stamps updated_at and
 // commits under lockHistoryWrites. The read holds that lock too and takes its
 // snapshot before the query starts, so a write the read cannot see is stamped
 // at or after the snapshot, however long the query or the write takes.

@@ -66,33 +66,15 @@ func newTestBotID(t *testing.T) int64 {
 	return botID
 }
 
-type tombstoneCall struct {
-	chatID int64
-	// migratedAt is the migration time of a tombstone that leaves rows
-	// carried over from a basic group alone, or 0.
-	migratedAt int64
-	messageIDs []int64
-}
-
-// fakeTombstoner is the Histories of the tests.
-type fakeTombstoner struct {
-	mu    sync.Mutex
-	calls []tombstoneCall
-	err   error
+// fakeMigrations is the MigrationMarkers of the tests.
+type fakeMigrations struct {
+	mu sync.Mutex
 
 	migrations   map[int64]chathistories.ChatMigration
 	migrationErr error
 }
 
-func (f *fakeTombstoner) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
-	return f.record(tombstoneCall{chatID: chatID, messageIDs: messageIDs})
-}
-
-func (f *fakeTombstoner) TombstoneMigratedChatHistories(chatID int64, migration chathistories.ChatMigration, messageIDs []int64) error {
-	return f.record(tombstoneCall{chatID: chatID, migratedAt: migration.MigratedAt, messageIDs: messageIDs})
-}
-
-func (f *fakeTombstoner) FindChatMigration(_ context.Context, chatID int64) (*chathistories.ChatMigration, error) {
+func (f *fakeMigrations) FindChatMigration(_ context.Context, chatID int64) (*chathistories.ChatMigration, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -108,20 +90,18 @@ func (f *fakeTombstoner) FindChatMigration(_ context.Context, chatID int64) (*ch
 	return &migration, nil
 }
 
-func (f *fakeTombstoner) record(call tombstoneCall) error {
+func (f *fakeMigrations) setMigration(chatID int64, migration chathistories.ChatMigration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, call)
-
-	return f.err
+	f.migrations = map[int64]chathistories.ChatMigration{chatID: migration}
 }
 
-func (f *fakeTombstoner) recorded() []tombstoneCall {
+func (f *fakeMigrations) failWith(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return append([]tombstoneCall(nil), f.calls...)
+	f.migrationErr = err
 }
 
 // secretText is the text of every message the fake returns and every stored

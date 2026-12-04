@@ -24,12 +24,11 @@ func TestClassify(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name       string
-		result     tg.MessagesMessagesClass
-		requested  []int
-		deleted    []int
-		topPresent int
-		err        error
+		name      string
+		result    tg.MessagesMessagesClass
+		requested []int
+		deleted   []int
+		err       error
 	}{
 		{
 			name: "OnlyMessageEmptyIsDeleted",
@@ -39,21 +38,19 @@ func TestClassify(t *testing.T) {
 				&tg.MessageService{ID: 3, PeerID: peer},
 				emptyWithPeer(4, peer),
 			}},
-			requested:  []int{1, 2, 3, 4},
-			deleted:    []int{2, 4},
-			topPresent: 3,
+			requested: []int{1, 2, 3, 4},
+			deleted:   []int{2, 4},
 		},
 		{
-			name:      "MissingIDsArePresentButNotSeen",
+			name:      "MissingIDsArePresent",
 			result:    &tg.MessagesChannelMessages{Messages: []tg.MessageClass{&tg.MessageEmpty{ID: 2}}},
 			requested: []int{1, 2, 3},
 			deleted:   []int{2},
 		},
 		{
-			name:       "UnrequestedMessagesAreNotSeen",
-			result:     &tg.MessagesChannelMessages{Messages: []tg.MessageClass{&tg.Message{ID: 1, PeerID: peer}, &tg.Message{ID: 9, PeerID: peer}}},
-			requested:  []int{1},
-			topPresent: 1,
+			name:      "UnrequestedMessagesAreIgnored",
+			result:    &tg.MessagesChannelMessages{Messages: []tg.MessageClass{&tg.Message{ID: 1, PeerID: peer}, &tg.Message{ID: 9, PeerID: peer}}},
+			requested: []int{1},
 		},
 		{
 			name:      "UnrequestedEmptyIsIgnored",
@@ -95,8 +92,7 @@ func TestClassify(t *testing.T) {
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, tc.deleted, result.deleted)
-			assert.Equal(t, tc.topPresent, result.topPresent)
+			assert.Equal(t, tc.deleted, result)
 		})
 	}
 }
@@ -186,25 +182,24 @@ func TestInBatches(t *testing.T) {
 
 	var sizes []int
 
-	result, err := c.inBatches(ids, func(batch []int) (checkResult, error) {
+	result, err := c.inBatches(ids, func(batch []int) ([]int, error) {
 		sizes = append(sizes, len(batch))
 
-		return checkResult{deleted: batch[:1], topPresent: batch[1]}, nil
+		return batch[:1], nil
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []int{100, 100, 50}, sizes)
-	assert.Equal(t, []int{1, 101, 201}, result.deleted)
-	assert.Equal(t, 202, result.topPresent)
+	assert.Equal(t, []int{1, 101, 201}, result)
 
 	calls := 0
 
-	result, err = c.inBatches(ids, func(batch []int) (checkResult, error) {
+	result, err = c.inBatches(ids, func(batch []int) ([]int, error) {
 		calls++
 		if calls == 2 {
-			return checkResult{}, errTestRPC
+			return nil, errTestRPC
 		}
 
-		return checkResult{deleted: batch}, nil
+		return batch, nil
 	})
 	require.ErrorIs(t, err, errTestRPC)
 	assert.Zero(t, result, "a failed batch fails the whole run")
