@@ -102,8 +102,10 @@ func basicGroupMTProtoID(chatID int64) (int64, error) {
 // supergroup: only IDs up to the highest one Telegram ever showed present
 // there count as deleted. A supergroup numbers its messages in order, so an
 // empty answer within that range means deleted. IDs above it are kept and
-// logged; the cost is that a window whose messages were all deleted, all
-// newer than any message seen present before, still reaches its recap.
+// logged. The cost is real: recap windows rarely overlap, so a window is
+// usually newer than anything seen before, and a window whose messages were
+// all deleted, such as a single message deleted before the recap, still
+// reaches that recap.
 func (c *checker) supergroupDeleted(ctx context.Context, chatID int64, ids []int, guardAllEmpty bool) ([]int, error) {
 	channelID, err := supergroupChannelID(chatID)
 	if err != nil {
