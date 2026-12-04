@@ -72,15 +72,16 @@ type reusableRecap struct {
 
 // SummarizeRecapWindowReusingRecaps summarizes the messages of a manual recap.
 // When earlier recaps of the same chat cover part of the window, only the
-// other messages are summarized and the results are merged. When there is
-// nothing to reuse, reuse is turned off, or merging fails, every message is
-// summarized as SummarizeRecapWindow does. Either way the recap is stamped
-// with the time the window was read.
+// other messages are summarized and the results are merged. An earlier recap
+// whose message range contains a message the window left out as deleted is
+// never reused. When there is nothing to reuse, reuse is turned off, or
+// merging fails, every message is summarized as SummarizeRecapWindow does.
+// Either way the recap is stamped with the time the window was read.
 func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegram.ChatType, window RecapWindow) (*ManualRecapResult, error) {
 	histories, snapshotAt := window.Histories, window.SnapshotAt
 
 	if m.config != nil && m.config.OpenAI.ChatHistoriesRecapReuseEnabled && len(histories) > 0 {
-		result, err := m.summarizeReusingRecaps(snapshotAt, chatID, chatType, histories)
+		result, err := m.summarizeReusingRecaps(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs)
 		if err != nil {
 			m.logger.Warn("♻️ failed to reuse earlier recaps, summarizing every message",
 				zap.Int64("chat_id", chatID),
@@ -111,18 +112,20 @@ func (m *Model) GenRecapCondensed(chatID int64, histories []*ent.ChatHistories, 
 }
 
 // summarizeReusingRecaps returns nil without an error when no earlier recap
-// can be reused.
-func (m *Model) summarizeReusingRecaps(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (*ManualRecapResult, error) {
+// can be reused. dropped are the sorted message IDs the window left out as
+// deleted; see RecapWindow.DroppedMessageIDs.
+func (m *Model) summarizeReusingRecaps(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64) (*ManualRecapResult, error) {
 	candidates, err := m.findReusableRecapCandidates(chatID, histories)
 	if err != nil {
 		return nil, fmt.Errorf("find earlier recaps: %w", err)
 	}
 
-	chosen := chooseReusableRecaps(histories, candidates)
+	chosen := chooseReusableRecaps(histories, rejectRecapsCoveringMessages(candidates, dropped))
 	if len(chosen) == 0 {
 		m.logger.Info("♻️ no earlier recap to reuse",
 			zap.Int64("chat_id", chatID),
 			zap.Int("candidates", len(candidates)),
+			zap.Int("dropped_messages", len(dropped)),
 		)
 
 		return nil, nil
@@ -194,6 +197,22 @@ func noMessageEditedSinceRecap() predicate.LogChatHistoriesRecap {
 				)),
 		))
 	}
+}
+
+// rejectRecapsCoveringMessages leaves out the candidates whose message range
+// contains one of messageIDs, which must be sorted. Such a recap may carry
+// the text of a message that was deleted on Telegram, as its stored row keeps
+// its text, so nothing of it may reach a merge.
+func rejectRecapsCoveringMessages(candidates []*ent.LogChatHistoriesRecap, messageIDs []int64) []*ent.LogChatHistoriesRecap {
+	if len(messageIDs) == 0 {
+		return candidates
+	}
+
+	return lo.Reject(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) bool {
+		index, _ := slices.BinarySearch(messageIDs, candidate.FirstMessageID)
+
+		return index < len(messageIDs) && messageIDs[index] <= candidate.LastMessageID
+	})
 }
 
 // chooseReusableRecaps picks earlier recaps for the window, starting from the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -514,6 +515,11 @@ type RecapWindow struct {
 	// the recap is not reused once one lands; see noMessageEditedSinceRecap.
 	// A zero SnapshotAt never allows reuse.
 	SnapshotAt int64
+	// DroppedMessageIDs are the message IDs, sorted and distinct, of the
+	// messages VerifyRecapWindow left out because Telegram reported them
+	// deleted. Their stored rows keep their text, so an earlier recap whose
+	// message range contains one of them is never reused for this window.
+	DroppedMessageIDs []int64
 }
 
 // FindRecapWindow reads the recordable messages of a chat sent within before,
@@ -560,25 +566,25 @@ func (m *Model) findRecapWindowLocked(chatID int64, before time.Duration) (Recap
 // has the method of messageverify.Verifier, which implements it; that package
 // imports this one.
 type MessageVerifier interface {
-	// RemoveDeleted returns the histories whose messages still exist, and
-	// tombstones the deleted ones. The returned slice is safe to write a
-	// recap from even with an error.
+	// RemoveDeleted returns the histories whose messages Telegram did not
+	// report deleted, in their order, and changes nothing that is stored.
+	// When checking fails it returns its input unchanged with the error.
 	RemoveDeleted(ctx context.Context, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) ([]*ent.ChatHistories, error)
 }
 
 // VerifyRecapWindow leaves out of window the messages verifier reports
-// deleted on Telegram. window was read by FindRecapWindow for chatID and
-// before; call this right after the read, before looking for recaps to reuse
-// or summarizing. A nil verifier keeps every message.
+// deleted on Telegram. Call it right after FindRecapWindow read window, and
+// pass on what it returns to everything that reads the window afterwards:
+// looking for recaps to reuse, summarizing and condensing. A nil verifier
+// keeps every message.
 //
-// Deleted messages are tombstoned, which stamps them after window.SnapshotAt
-// and would keep a recap of window from ever being reused, so the window is
-// read again, once, for a fresh snapshot, and the messages reported deleted
-// stay out of it. Messages that arrived since are not checked. Errors are
-// logged, not returned: when checking fails the window is
-// kept as it is, and when only tombstoning or the second read fails, the
-// deleted messages are left out and the first snapshot is kept.
-func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier, chatID int64, chatType telegram.ChatType, before time.Duration, window RecapWindow) RecapWindow {
+// The messages are left out of this window only; their stored rows are not
+// changed, so the next window checks them again. The message IDs of the rows
+// left out are kept in DroppedMessageIDs, which keeps earlier recaps that
+// may carry their text from being reused. The snapshot stays the time of the
+// read. Errors are logged, not returned: when checking fails the window is
+// kept as it is.
+func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier, chatID int64, chatType telegram.ChatType, window RecapWindow) RecapWindow {
 	if verifier == nil || len(window.Histories) == 0 {
 		return window
 	}
@@ -590,33 +596,44 @@ func (m *Model) VerifyRecapWindow(ctx context.Context, verifier MessageVerifier,
 			zap.String("chat_type", string(chatType)),
 			zap.Error(err),
 		)
+
+		return window
 	}
 
-	verified := RecapWindow{Histories: kept, SnapshotAt: window.SnapshotAt}
-	// Without tombstones the deleted messages would be read again.
-	if err != nil || len(kept) >= len(window.Histories) {
-		return verified
+	dropped := droppedMessageIDs(window.Histories, kept)
+	if len(dropped) == 0 {
+		return window
 	}
 
-	reread, err := m.FindRecapWindow(chatID, before)
-	if err != nil {
-		m.logger.Warn("failed to read a recap window again after leaving out deleted messages",
-			zap.Int64("chat_id", chatID),
-			zap.Error(err),
-		)
+	dropped = append(dropped, window.DroppedMessageIDs...)
+	slices.Sort(dropped)
 
-		return verified
+	return RecapWindow{
+		Histories:         kept,
+		SnapshotAt:        window.SnapshotAt,
+		DroppedMessageIDs: slices.Compact(dropped),
+	}
+}
+
+// droppedMessageIDs returns the message IDs of the rows of histories that are
+// not in kept, sorted and distinct. Rows are matched by identity, not by
+// message ID: a row carried over from a basic group may share its ID with a
+// message of the supergroup that was left out, and that ID must count as
+// dropped.
+func droppedMessageIDs(histories, kept []*ent.ChatHistories) []int64 {
+	isKept := lo.SliceToMap(kept, func(history *ent.ChatHistories) (*ent.ChatHistories, bool) { return history, true })
+
+	var dropped []int64
+
+	for _, history := range histories {
+		if history != nil && !isKept[history] {
+			dropped = append(dropped, history.MessageID)
+		}
 	}
 
-	// Tombstones keep the deleted messages out of the second read; a row the
-	// tombstoning missed is left out here all the same.
-	messageID := func(history *ent.ChatHistories) (int64, bool) { return history.MessageID, true }
-	isKept := lo.SliceToMap(kept, messageID)
-	isDeleted := lo.SliceToMap(lo.Reject(window.Histories, func(history *ent.ChatHistories, _ int) bool { return isKept[history.MessageID] }), messageID)
+	slices.Sort(dropped)
 
-	reread.Histories = lo.Reject(reread.Histories, func(history *ent.ChatHistories, _ int) bool { return isDeleted[history.MessageID] })
-
-	return reread
+	return slices.Compact(dropped)
 }
 
 func formatFullNameAndUsername(fullName, username string) string {

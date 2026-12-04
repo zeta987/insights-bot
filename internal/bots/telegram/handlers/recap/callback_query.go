@@ -521,12 +521,13 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 	}
 
 	// Messages deleted on Telegram are left out before anything reads the
-	// window. Someone is waiting for this recap, so checking gets a shorter
-	// budget than automatic recaps.
+	// window, and only the verified window is read from here on. Someone is
+	// waiting for this recap, so checking gets a shorter budget than
+	// automatic recaps.
 	if len(window.Histories) > 0 {
 		verifyCtx, cancel := context.WithTimeout(context.Background(), manualRecapVerifyBudget)
 		verifyChatType := telegram.ChatType(window.Histories[len(window.Histories)-1].ChatType)
-		window = h.chatHistories.VerifyRecapWindow(verifyCtx, h.verifier, data.ChatID, verifyChatType, hourDuration, window)
+		window = h.chatHistories.VerifyRecapWindow(verifyCtx, h.verifier, data.ChatID, verifyChatType, window)
 
 		cancel()
 	}
