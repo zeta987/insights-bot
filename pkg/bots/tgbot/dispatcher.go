@@ -148,7 +148,7 @@ func (d *Dispatcher) dispatchMessage(c *Context) {
 			lo.Ternary(c.Update.Message.Text == "", "<empty or contains medias>", c.Update.Message.Text)),
 		)
 	}
-	if c.Update.Message.Command() != "" && commandIsForThisBot(c.Update.Message, c.botUserName()) {
+	if c.Update.Message.Command() != "" && !isForwarded(c.Update.Message) && commandIsForThisBot(c.Update.Message, c.botUserName()) {
 		d.dispatchInGoroutine(func() {
 			for cmd, f := range d.commandHandlers {
 				if c.Update.Message.Command() == cmd {
@@ -169,6 +169,19 @@ func commandIsForThisBot(message *tgbotapi.Message, botUserName string) bool {
 	}
 
 	return strings.EqualFold(target, botUserName)
+}
+
+// isForwarded reports whether a message was forwarded, automatic forwards from
+// a linked channel included. A forwarded message keeps the command entities
+// of the original, but its commands were typed in another chat for whoever
+// was there, not for this bot here: a /cancel in group history forwarded for
+// /recap_forwarded must not end that session.
+func isForwarded(message *tgbotapi.Message) bool {
+	return message.ForwardDate != 0 ||
+		message.ForwardFrom != nil ||
+		message.ForwardFromChat != nil ||
+		message.ForwardSenderName != "" ||
+		message.IsAutomaticForward
 }
 
 func (d *Dispatcher) OnChannelPost(handler Handler) {

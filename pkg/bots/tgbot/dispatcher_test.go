@@ -48,21 +48,47 @@ func TestCommandIsForThisBot(t *testing.T) {
 	}
 }
 
-func TestDispatchMessageSkipsCommandsForAnotherBot(t *testing.T) {
+func TestDispatchMessageSkipsCommandsNotForThisBot(t *testing.T) {
 	l, err := logger.NewLogger(zap.DebugLevel, "tgbot-test", "", nil)
 	require.NoError(t, err)
 
 	cases := []struct {
+		name       string
 		text       string
+		forward    func(message *tgbotapi.Message)
 		wantHandle bool
 	}{
-		{text: "/recap@other_bot", wantHandle: false},
-		{text: "/recap@this_bot", wantHandle: true},
-		{text: "/recap", wantHandle: true},
+		{name: "for another bot", text: "/recap@other_bot", wantHandle: false},
+		{name: "for this bot", text: "/recap@this_bot", wantHandle: true},
+		{name: "for no bot in particular", text: "/recap", wantHandle: true},
+		{
+			name:       "forwarded from a member",
+			text:       "/recap",
+			forward:    func(m *tgbotapi.Message) { m.ForwardDate = 1; m.ForwardFrom = &tgbotapi.User{ID: 2} },
+			wantHandle: false,
+		},
+		{
+			name:       "forwarded from a hidden account",
+			text:       "/recap@this_bot",
+			forward:    func(m *tgbotapi.Message) { m.ForwardDate = 1; m.ForwardSenderName = "Hidden" },
+			wantHandle: false,
+		},
+		{
+			name:       "forwarded from a channel",
+			text:       "/recap",
+			forward:    func(m *tgbotapi.Message) { m.ForwardFromChat = &tgbotapi.Chat{ID: -1001} },
+			wantHandle: false,
+		},
+		{
+			name:       "automatic forward from a linked channel",
+			text:       "/recap",
+			forward:    func(m *tgbotapi.Message) { m.IsAutomaticForward = true },
+			wantHandle: false,
+		},
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.text, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			handled := make(chan struct{}, 1)
 			dispatcher := &Dispatcher{
 				Logger: l,
@@ -78,6 +104,10 @@ func TestDispatchMessageSkipsCommandsForAnotherBot(t *testing.T) {
 			message.From = &tgbotapi.User{ID: 1, FirstName: "Member"}
 			message.Chat = &tgbotapi.Chat{ID: -100, Type: "supergroup", Title: "Group"}
 
+			if tc.forward != nil {
+				tc.forward(message)
+			}
+
 			dispatcher.dispatchMessage(&Context{
 				Bot:    &Bot{BotAPI: &tgbotapi.BotAPI{Self: tgbotapi.User{UserName: "this_bot"}}},
 				Update: tgbotapi.Update{Message: message},
@@ -87,7 +117,7 @@ func TestDispatchMessageSkipsCommandsForAnotherBot(t *testing.T) {
 			// have run before deciding that none did.
 			select {
 			case <-handled:
-				assert.True(t, tc.wantHandle, "a command for another bot was handled")
+				assert.True(t, tc.wantHandle, "a command that is not for this bot was handled")
 			case <-time.After(300 * time.Millisecond):
 				assert.False(t, tc.wantHandle, "a command for this bot was not handled")
 			}
