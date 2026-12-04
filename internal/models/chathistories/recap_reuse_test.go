@@ -430,6 +430,48 @@ func TestSummarizeRecapWindowReusingRecapsSummarizesEverythingWhenEveryRecapCove
 	assert.NotContains(t, source, "秘密")
 }
 
+func TestRecapThatLeftOutAMessageIsNotReusedOnceTheMessageIsBack(t *testing.T) {
+	f := newReuseTestFixture(t)
+
+	// Telegram wrongly reports message 103 deleted once, so the recap of that
+	// window leaves it out and must not claim to cover it.
+	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil)
+
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.verifyWithout(103))
+	require.NoError(t, err)
+
+	saved := f.savedRecap(logID)
+	assert.Zero(t, saved.FirstMessageID)
+	assert.Zero(t, saved.LastMessageID)
+
+	// A later recap of the same messages, with 103 present again, summarizes
+	// 103 instead of reusing the recap that left it out.
+	f.openAI.SummarizeChatHistoriesStub = func(_ context.Context, prompt string, _ string) (*goopenai.ChatCompletionResponse, error) {
+		assert.Contains(t, prompt, "message 103")
+
+		return completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil
+	}
+
+	result := f.summarize()
+
+	assert.Nil(t, result.Reuse)
+	assert.Zero(t, f.openAI.MergeChatHistoriesRecapsCallCount())
+	assert.Equal(t, 2, f.openAI.SummarizeChatHistoriesCallCount())
+}
+
+func TestReusableMessageIDRangeDropsRangesAroundLeftOutMessages(t *testing.T) {
+	histories := historiesWithIDs(101, 102, 104, 105)
+
+	first, last := reusableMessageIDRange(histories, nil)
+	assert.Equal(t, [2]int64{101, 105}, [2]int64{first, last})
+
+	first, last = reusableMessageIDRange(histories, []int64{90, 106})
+	assert.Equal(t, [2]int64{101, 105}, [2]int64{first, last}, "left-out messages outside the range keep it")
+
+	first, last = reusableMessageIDRange(histories, []int64{103})
+	assert.Equal(t, [2]int64{0, 0}, [2]int64{first, last})
+}
+
 func TestSummarizeChatHistoriesReusingRecapsHonorsKillSwitch(t *testing.T) {
 	f := newReuseTestFixture(t)
 	f.model.config.OpenAI.ChatHistoriesRecapReuseEnabled = false

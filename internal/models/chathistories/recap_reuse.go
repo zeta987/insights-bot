@@ -92,7 +92,7 @@ func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegra
 		}
 	}
 
-	logID, summaries, trace, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories)
+	logID, summaries, trace, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs)
 	if err != nil {
 		return nil, err
 	}

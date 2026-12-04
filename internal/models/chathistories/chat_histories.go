@@ -719,7 +719,7 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 // SummarizeRecapWindow summarizes the messages of window and saves the recap,
 // stamped with the time the window was read; see RecapWindow.SnapshotAt.
 func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, window RecapWindow) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
-	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories)
+	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories, window.DroppedMessageIDs)
 }
 
 // summarizeChatHistoriesAt summarizes histories and saves the recap with
@@ -727,8 +727,9 @@ func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, w
 // while none of its messages has updated_at at or after its created_at, so
 // stamping the read time, instead of the time the recap was saved, keeps
 // edits made while the recap was generated from leaving pre-edit text
-// reusable.
-func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+// reusable. dropped are the sorted message IDs the window left out; a recap
+// whose range contains one is saved without a range, so it is never reused.
+func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
 	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories)
 	if err != nil {
@@ -745,7 +746,7 @@ func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatTyp
 	}
 
 	modelName := m.recapModelName(recapTrace)
-	firstMessageID, lastMessageID := messageIDRange(histories)
+	firstMessageID, lastMessageID := reusableMessageIDRange(histories, dropped)
 
 	saved, err := m.ent.LogChatHistoriesRecap.
 		Create().
@@ -800,6 +801,22 @@ func messageIDRange(histories []*ent.ChatHistories) (int64, int64) {
 	for _, history := range histories[1:] {
 		first = min(first, history.MessageID)
 		last = max(last, history.MessageID)
+	}
+
+	return first, last
+}
+
+// reusableMessageIDRange is the message range a recap of histories records
+// for later reuse. A recap that left out a message inside that range would
+// claim to cover it, so a later recap reusing it would lose the message even
+// after Telegram reports it present again. Such a recap gets no range (0, 0),
+// which keeps it out of reuse.
+func reusableMessageIDRange(histories []*ent.ChatHistories, dropped []int64) (int64, int64) {
+	first, last := messageIDRange(histories)
+	for _, id := range dropped {
+		if id >= first && id <= last {
+			return 0, 0
+		}
 	}
 
 	return first, last
