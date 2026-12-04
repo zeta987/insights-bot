@@ -31,10 +31,10 @@ type RichRecapSummaryConfig struct {
 	RecapReuse *RecapReuse
 }
 
-// unwrapLenticularTitle returns the text inside title when title is exactly
-// one 【】 pair around a non-blank text, so that locales whose heading adds
-// the brackets do not wrap it twice. Any other title, such as two pairs or
-// an empty pair, is returned unchanged.
+// unwrapLenticularTitle returns the text inside title, trimmed, when title is
+// exactly one 【】 pair, so that locales whose heading adds the brackets do
+// not wrap it twice. A blank pair unwraps to an empty title. Any other
+// title, such as two pairs or an unclosed pair, is returned unchanged.
 func unwrapLenticularTitle(title string) string {
 	inner, ok := strings.CutPrefix(title, "【")
 	if !ok {
@@ -42,25 +42,18 @@ func unwrapLenticularTitle(title string) string {
 	}
 
 	inner, ok = strings.CutSuffix(inner, "】")
-	if !ok {
+	if !ok || strings.ContainsAny(inner, "【】") {
 		return title
 	}
 
-	inner = strings.TrimSpace(inner)
-	if inner == "" || strings.ContainsAny(inner, "【】") {
-		return title
-	}
-
-	return inner
+	return strings.TrimSpace(inner)
 }
 
 func richRecapHeading(locale RecapLocale, title string) string {
-	title = strings.TrimSpace(title)
+	title = unwrapLenticularTitle(strings.TrimSpace(title))
 	if title == "" {
 		return "# " + locale.T("modules.telegram.recap.richRecap.headingUntitled")
 	}
-
-	title = unwrapLenticularTitle(title)
 
 	return "# " + locale.T("modules.telegram.recap.richRecap.heading", i18n.M{"Title": EscapeRichMarkdownText(title)})
 }

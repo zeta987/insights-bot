@@ -78,7 +78,7 @@ var recapTestLabelsByLanguage = map[string]recapTestLabels{
 		condensedLine: "- 濃縮總結：",
 		detailedLine:  "- 詳細總結：",
 		checkLine:     "- 校對模型：",
-		unavailable:   "資訊不可用",
+		unavailable:   "無法取得",
 		notConfigured: "未設定",
 		separator:     "、",
 	},

@@ -88,7 +88,7 @@ func TestRichMarkdownToPlainTextReadsEveryRecapFold(t *testing.T) {
 			"濃縮總結",
 			"今日重點",
 			"- 部署完成",
-			"💡 一般群組來源暫時不顯示原訊息引用；升級為超級群組後即可建立連結。",
+			"💡 一般群組暫時無法提供原訊息連結；升級為超級群組後即可啟用。",
 			"詳細總結",
 			"討論",
 			"- 參考 1 (https://t.me/c/123/45)",

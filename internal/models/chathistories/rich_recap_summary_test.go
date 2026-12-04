@@ -81,12 +81,12 @@ func TestBuildRichRecapSummaryAddsAutomaticAndSubscriptionNotices(t *testing.T) 
 			"_自動產生 **4 小時**總結_\n\n" +
 			"> 📬 這是你訂閱的 **TG BOT 測試** 群組定時聊天回顧。\n\n" +
 			"<details><summary>濃縮總結</summary>\n\n摘要\n\n</details>\n\n" +
-			"> 💡 一般群組來源暫時不顯示原訊息引用；升級為超級群組後即可建立連結。\n\n" +
+			"> 💡 一般群組暫時無法提供原訊息連結；升級為超級群組後即可啟用。\n\n" +
 			"<details><summary>詳細總結</summary>\n\n## 主題\n\n詳細內容\n\n</details>\n\n" +
 			"<details><summary>模型資訊</summary>\n\n" +
-			"- 濃縮總結：資訊不可用\n" +
-			"- 詳細總結：資訊不可用\n" +
-			"- 校對模型：資訊不可用\n\n" +
+			"- 濃縮總結：無法取得\n" +
+			"- 詳細總結：無法取得\n" +
+			"- 校對模型：無法取得\n\n" +
 			"</details>",
 	}
 
@@ -150,26 +150,28 @@ func TestRichRecapHeadingPreservesCompleteGroupName(t *testing.T) {
 
 	simplified := testRecapLocale(t, i18n.LanguageSimplifiedChinese)
 	require.Equal(t, "# 【每日】聊天回顾", richRecapHeading(simplified, "每日"))
+	require.Equal(t, "# 聊天回顾", richRecapHeading(simplified, "【 】"))
 }
 
 func TestRichRecapHeadingOnlyUnwrapsOneBracketPair(t *testing.T) {
 	expected := map[string]map[string]string{
 		i18n.LanguageEnglish: {
-			// One pair around a name loses the brackets.
+			// One pair around a name loses the brackets, and a blank pair
+			// leaves no name at all.
 			"【 每日 】": "# Chat recap: 每日",
-			// Two pairs, an empty pair, a pair inside the name or an
-			// unclosed pair are kept as they are.
+			"【】":     "# Chat recap",
+			" 【 】 ":  "# Chat recap",
+			// Two pairs, a pair inside the name or an unclosed pair are
+			// kept as they are.
 			"【公告】【閒聊】": "# Chat recap: 【公告】【閒聊】",
-			"【】":       "# Chat recap: 【】",
-			"【 】":      "# Chat recap: 【 】",
 			"【A【B】】":   "# Chat recap: 【A【B】】",
 			"【公告":      "# Chat recap: 【公告",
 		},
 		i18n.LanguageTraditionalChinese: {
 			"【 每日 】":   "# 【每日】聊天回顧",
+			"【】":       "# 聊天回顧",
+			" 【 】 ":    "# 聊天回顧",
 			"【公告】【閒聊】": "# 【【公告】【閒聊】】聊天回顧",
-			"【】":       "# 【【】】聊天回顧",
-			"【 】":      "# 【【 】】聊天回顧",
 			"【A【B】】":   "# 【【A【B】】】聊天回顧",
 			"【公告":      "# 【【公告】聊天回顧",
 		},
@@ -237,8 +239,8 @@ func TestBuildRichRecapSummaryReportsReusedRecaps(t *testing.T) {
 			"- Condensed summary: Unavailable\n- Detailed summary: Unavailable\n- Check model: Unavailable\n" +
 			"- Reused recaps: 3 (newest ends 2 h 15 min ago); new messages summarized: 42\n\n</details>"},
 		i18n.LanguageTraditionalChinese: {"沿用回顧", "<details><summary>模型資訊</summary>\n\n" +
-			"- 濃縮總結：資訊不可用\n- 詳細總結：資訊不可用\n- 校對模型：資訊不可用\n" +
-			"- 沿用回顧：3 份（最近一份涵蓋到 2 小時 15 分前），另摘要 42 則訊息\n\n</details>"},
+			"- 濃縮總結：無法取得\n- 詳細總結：無法取得\n- 校對模型：無法取得\n" +
+			"- 沿用回顧：3 份（最近一份涵蓋到 2 小時 15 分鐘前），另摘要 42 則訊息\n\n</details>"},
 	}
 
 	for _, language := range testedRecapLanguages {
