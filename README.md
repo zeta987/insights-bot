@@ -91,6 +91,21 @@ Arguments: None
 
 By sending `/configure_recap` command, the bot will send you a message with options you can interact with. Click the buttons to choose the settings you want to configure.
 
+#### Change the bot language of a group
+
+> **Warning**
+> **This command is not available in Slack/Discord integration currently.**
+
+Command: `/language`
+
+Arguments: None
+
+```txt
+/language
+```
+
+By sending `/language` command in a group, an admin gets buttons to switch the language of the bot's buttons and messages in that group between English, 繁體中文 and 简体中文. Groups start in English, and `/configure_recap` shows the same buttons. Recaps written by the model keep the language set by `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE`. In private chats the bot follows the language of your Telegram app.
+
 #### Summarize chat histories or Recap
 
 > **Warning**
@@ -261,6 +276,8 @@ docker buildx build --platform linux/arm64,linux/amd64 -t <tag> -f Dockerfile .
 | `TELEGRAM_BOT_TOKEN`                          | `true`   |                                                                                          | Telegram Bot API token, you can create one and obtain the token through [@BotFather](https://t.me/BotFather)                                                                                                                                                                                                                                                            |
 | `TELEGRAM_BOT_WEBHOOK_URL`                    | `false`  |                                                                                          | Telegram Bot webhook URL and port, you can use [https://ngrok.com/](https://ngrok.com/) or Cloudflare tunnel to expose your local server to the internet.                                                                                                                                                                                                               |
 | `TELEGRAM_BOT_WEBHOOK_PORT`                   | `false`  | `7071`                                                                                   | Telegram Bot Webhook server port, default is 7071                                                                                                                                                                                                                                                                                                                       |
+| `TELEGRAM_API_ID`                             | `false`  |                                                                                          | App api_id from the API development tools at [my.telegram.org](https://my.telegram.org). Set together with `TELEGRAM_API_HASH`, it lets the bot log in over MTProto as itself and, before each recap, ask Telegram which recorded group messages were deleted, so they stay out of the recap. The Bot API reports no deletions in groups. Leave both empty to turn this check off. When the check cannot run, the recap is still sent with every recorded message. |
+| `TELEGRAM_API_HASH`                           | `false`  |                                                                                          | App api_hash from [my.telegram.org](https://my.telegram.org), set together with `TELEGRAM_API_ID`. Keep it secret. |
 | `OPENAI_API_SECRET`                           | `true`   |                                                                                          | OpenAI API Secret Key that looks like `sk-************************************************`, you can obtain one by signing in to OpenAI platform and create one at [http://platform.openai.com/account/api-keys](http://platform.openai.com/account/api-keys).                                                                                                          |
 | `OPENAI_API_HOST`                             | `false`  | `https://api.openai.com`                                                                 | OpenAI API Host, you can specify one if you have a relay or reversed proxy configured. Such as `https://openai.example.workers.dev`                                                                                                                                                                                                                                     |
 | `OPENAI_API_MODEL_NAME`                       | `false`  | `gpt-3.5-turbo`                                                                          | OpenAI API model name, default is `gpt-3.5-turbo`, you can specify one if you want to use another model. Such as `gpt-4`                                                                                                                                                                                                                                                |

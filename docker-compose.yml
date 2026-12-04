@@ -18,6 +18,8 @@ services:
       # # uncomment the following lines if you configured telegram webhook in .env file
       # - TELEGRAM_BOT_WEBHOOK_URL
       # - TELEGRAM_BOT_WEBHOOK_PORT
+      - TELEGRAM_API_ID
+      - TELEGRAM_API_HASH
       - OPENAI_API_SECRET
       - OPENAI_API_HOST
       - OPENAI_API_MODEL_NAME
@@ -93,6 +95,8 @@ services:
       # # uncomment the following lines if you configured telegram webhook in .env file
       # - TELEGRAM_BOT_WEBHOOK_URL
       # - TELEGRAM_BOT_WEBHOOK_PORT
+      - TELEGRAM_API_ID
+      - TELEGRAM_API_HASH
       - OPENAI_API_SECRET
       - OPENAI_API_HOST
       - OPENAI_API_MODEL_NAME

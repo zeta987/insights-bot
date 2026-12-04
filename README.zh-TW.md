@@ -89,6 +89,21 @@ Insights Bot 內建了一系列指令，在 Telegram 中與機器人對話時，
 
 透過傳送 `/configure_recap` 指令，機器人會傳送一則附有可互動選項的訊息，點選按鈕即可選擇想要設定的項目。
 
+#### 切換群組的機器人語言
+
+> **Warning**
+> **此指令目前無法在 Slack/Discord 整合中使用。**
+
+指令：`/language`
+
+參數：無
+
+```txt
+/language
+```
+
+在群組中傳送 `/language` 指令後，管理員可以用按鈕把機器人在該群組的按鈕與訊息切換為 English、繁體中文或简体中文。群組預設為英文，`/configure_recap` 也有同樣的按鈕。模型寫出的回顧內容仍依 `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE` 設定的語言。在私人聊天中，機器人會跟隨你的 Telegram App 語言。
+
 #### 聊天記錄回顧
 
 > **Warning**
@@ -259,6 +274,8 @@ docker buildx build --platform linux/arm64,linux/amd64 -t <tag> -f Dockerfile .
 | `TELEGRAM_BOT_TOKEN`                          | `true`   |                                                                                          | Telegram Bot API 權杖，可以透過 [@BotFather](https://t.me/BotFather) 建立並取得。                                                                                                                                                                                                                                                                                          |
 | `TELEGRAM_BOT_WEBHOOK_URL`                    | `false`  |                                                                                          | Telegram Bot Webhook 的 URL 與連接埠，可以使用 [https://ngrok.com/](https://ngrok.com/) 或 Cloudflare Tunnel 將本機伺服器公開到網際網路。                                                                                                                                                                                                                                    |
 | `TELEGRAM_BOT_WEBHOOK_PORT`                   | `false`  | `7071`                                                                                   | Telegram Bot Webhook 伺服器連接埠，預設為 7071。                                                                                                                                                                                                                                                                                                                            |
+| `TELEGRAM_API_ID`                             | `false`  |                                                                                          | 在 [my.telegram.org](https://my.telegram.org) 的 API development tools 取得的 api_id。與 `TELEGRAM_API_HASH` 一起設定後，機器人會以自己的身分透過 MTProto 登入，每次產生回顧前向 Telegram 查詢哪些已記錄的群組訊息被刪除，並把它們排除在回顧之外。Bot API 不會通知群組裡的刪除。兩者都留空即關閉這項檢查；檢查無法執行時，回顧仍會照常送出，並包含所有已記錄的訊息。 |
+| `TELEGRAM_API_HASH`                           | `false`  |                                                                                          | 在 [my.telegram.org](https://my.telegram.org) 取得的 api_hash，需與 `TELEGRAM_API_ID` 一起設定。請勿外流。 |
 | `OPENAI_API_SECRET`                           | `true`   |                                                                                          | OpenAI API 金鑰，格式類似 `sk-************************************************`，可以登入 OpenAI 平台後在 [http://platform.openai.com/account/api-keys](http://platform.openai.com/account/api-keys) 建立一個。                                                                                                                                                              |
 | `OPENAI_API_HOST`                             | `false`  | `https://api.openai.com`                                                                 | OpenAI API 主機位址，如果設定了中繼或反向代理，可以在此指定，例如 `https://openai.example.workers.dev`。                                                                                                                                                                                                                                                                      |
 | `OPENAI_API_MODEL_NAME`                       | `false`  | `gpt-3.5-turbo`                                                                          | OpenAI API 模型名稱，預設為 `gpt-3.5-turbo`，如果想使用其他模型（例如 `gpt-4`）可以在此指定。                                                                                                                                                                                                                                                                                 |

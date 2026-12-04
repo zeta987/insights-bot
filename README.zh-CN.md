@@ -93,6 +93,21 @@ A: https://www.example.com
 
 通过在群组中发送 `/configure_recap` 命令，机器人会发送一条消息并包含一些选项，点击按钮来选择你想要配置的项目。
 
+#### 切换群组的机器人语言
+
+> **Warning**
+> **该命令目前不能在 Slack/Discord 平台上使用**
+
+命令：`/language`
+
+参数：None
+
+```txt
+/language
+```
+
+在群组中发送 `/language` 命令后，管理员可以通过按钮把机器人在该群组的按钮和消息切换为 English、繁體中文或简体中文。群组默认使用英文，`/configure_recap` 中也有同样的按钮。模型写出的回顾内容仍使用 `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE` 设置的语言。在私聊中，机器人会跟随你的 Telegram App 语言。
+
 #### 总结聊天记录
 
 > **Warning**
@@ -263,6 +278,8 @@ docker buildx build --platform linux/arm64,linux/amd64 -t <tag> -f Dockerfile .
 | `TELEGRAM_BOT_TOKEN`                          | `true`  |                                                                                          | Telegram Bot API 令牌，你可以通过 [@BotFather](https://t.me/BotFather) 创建一个。                                                                                                                                                                                                  |
 | `TELEGRAM_BOT_WEBHOOK_URL`                    | `false` |                                                                                          | 用于由 Telegram 服务器请求并推送消息更新的 Telegram Bot Webhook URL 以及端口（如果有的话），你可以使用 [https://ngrok.com/](https://ngrok.com/) 或者 Cloudflare tunnel 来讲本地服务暴露到公共互联网。                                                                                                                   |
 | `TELEGRAM_BOT_WEBHOOK_PORT`                   | `false` | `7071`                                                                                   | Telegram Bot Webhook 服务监听端口，默认为 7071。                                                                                                                                                                                                                                 |
+| `TELEGRAM_API_ID`                             | `false` |                                                                                          | 在 [my.telegram.org](https://my.telegram.org) 的 API development tools 获取的 api_id。与 `TELEGRAM_API_HASH` 一起设置后，机器人会以自己的身份通过 MTProto 登录，每次生成回顾前向 Telegram 查询哪些已记录的群组消息被删除，并把它们排除在回顾之外。Bot API 不会通知群组里的删除。两者都留空即关闭此项检查；检查无法执行时，回顾仍会照常发送，并包含所有已记录的消息。 |
+| `TELEGRAM_API_HASH`                           | `false` |                                                                                          | 在 [my.telegram.org](https://my.telegram.org) 获取的 api_hash，需与 `TELEGRAM_API_ID` 一起设置。请勿外泄。 |
 | `OPENAI_API_SECRET`                           | `true`  |                                                                                          | OpenAI API 密钥，通常类似于 `sk-************************************************` 的结构，你可以登录到 Open AI 并在 [http://platform.openai.com/account/api-keys](http://platform.openai.com/account/api-keys) 上创建一个。                                                                     |
 | `OPENAI_API_HOST`                             | `false` | `https://api.openai.com`                                                                 | OpenAI API 的域名，如果配置了中继或反向代理，则可以指定一个。比如 `https://openai.example.workers.dev`                                                                                                                                                                                           |
 | `OPENAI_API_MODEL_NAME`                       | `false` | `gpt-3.5-turbo`                                                                          | OpenAI API 模型名称，默认为 `gpt-3.5-turbo`，如果你使用其他模型，比如  `gpt-4` 则可以制指定一个。                                                                                                                                                                                                   |
