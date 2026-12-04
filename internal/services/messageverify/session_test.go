@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gotd/td/exchange"
+	"github.com/gotd/td/session"
 	"github.com/gotd/td/tgerr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -218,7 +220,146 @@ func TestIsSessionRevoked(t *testing.T) {
 		assert.True(t, isSessionRevoked(err), err.Error())
 	}
 
-	for _, err := range []error{nil, errors.New("dial tcp: i/o timeout"), tgerr.New(420, "FLOOD_WAIT_30"), errWrongAccount} {
+	for _, err := range []error{
+		nil,
+		errors.New("dial tcp: i/o timeout"),
+		tgerr.New(420, "FLOOD_WAIT_30"),
+		tgerr.New(406, "CHANNEL_PRIVATE"),
+		tgerr.New(400, "CHANNEL_INVALID"),
+		errWrongAccount,
+	} {
 		assert.False(t, isSessionRevoked(err), fmt.Sprint(err))
 	}
+}
+
+// connectionLog records the connections of a test service.
+type connectionLog struct {
+	mu      sync.Mutex
+	started []time.Time
+	ended   []time.Time
+}
+
+func (l *connectionLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return len(l.started)
+}
+
+// serveAfterLogIn runs every connection the way connectOnce does once it is
+// logged in: rpc stays published until the connection ends, and a session
+// found unusable is forgotten.
+func serveAfterLogIn(rpc rpcClient, log *connectionLog) func(service *Service, ctx context.Context) error {
+	return func(service *Service, ctx context.Context) error {
+		log.mu.Lock()
+		log.started = append(log.started, time.Now())
+		log.mu.Unlock()
+
+		err := service.serve(ctx, rpc)
+		service.forgetUnusableSession(err)
+
+		log.mu.Lock()
+		log.ended = append(log.ended, time.Now())
+		log.mu.Unlock()
+
+		return err
+	}
+}
+
+func TestRemoveDeletedLogsInAgainWhenTheSessionIsUnusable(t *testing.T) {
+	for _, rpcErr := range []error{
+		tgerr.New(401, "AUTH_KEY_UNREGISTERED"),
+		tgerr.New(401, "SESSION_REVOKED"),
+		tgerr.New(406, "AUTH_KEY_DUPLICATED"),
+	} {
+		t.Run(rpcErr.Error(), func(t *testing.T) {
+			ctx := context.Background()
+			rpc := newSupergroupRPC(2)
+			rpc.getChannelsErrs = []error{rpcErr}
+
+			var log connectionLog
+
+			service := newEnabledTestService(t, serveAfterLogIn(rpc, &log))
+			service.minReconnectDelay = 50 * time.Millisecond
+			require.NoError(t, service.store.StoreSession(ctx, []byte("session")))
+			require.NoError(t, service.start(ctx))
+
+			histories := newHistories(testSupergroupChatID, 1, 2)
+
+			kept, err := service.RemoveDeleted(ctx, testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+			require.Error(t, err)
+			assert.True(t, isSessionRevoked(err))
+			assert.Equal(t, histories, kept, "the call fails open")
+
+			require.Eventually(t, func() bool { return log.count() >= 2 }, 5*time.Second, time.Millisecond, "the run loop connects again")
+
+			_, err = service.store.LoadSession(ctx)
+			require.ErrorIs(t, err, session.ErrNotFound, "the unusable session is forgotten, so the next connection logs in")
+
+			log.mu.Lock()
+			waited := log.started[1].Sub(log.ended[0])
+			log.mu.Unlock()
+			assert.GreaterOrEqual(t, waited, service.minReconnectDelay, "the new login waits for the backoff")
+
+			require.Eventually(t, func() bool {
+				kept, err = service.RemoveDeleted(ctx, testSupergroupChatID, telegram.ChatTypeSuperGroup, histories)
+
+				return err == nil
+			}, 5*time.Second, time.Millisecond)
+			assert.Equal(t, []int64{1}, messageIDsOf(kept))
+			assert.Equal(t, 2, log.count())
+		})
+	}
+}
+
+func TestRemoveDeletedKeepsTheConnectionOnOtherErrors(t *testing.T) {
+	ctx := context.Background()
+	rpc := newSupergroupRPC(2)
+	rpc.getChannelsErrs = []error{tgerr.New(406, "CHANNEL_PRIVATE"), tgerr.New(400, "CHANNEL_INVALID")}
+	rpc.getMessagesErrs = []error{errTestRPC}
+
+	var log connectionLog
+
+	service := newEnabledTestService(t, serveAfterLogIn(rpc, &log))
+	require.NoError(t, service.store.StoreSession(ctx, []byte("session")))
+	require.NoError(t, service.start(ctx))
+
+	for range 3 {
+		_, err := service.RemoveDeleted(ctx, testSupergroupChatID, telegram.ChatTypeSuperGroup, newHistories(testSupergroupChatID, 1, 2))
+		require.Error(t, err)
+	}
+
+	assert.Never(t, func() bool { return log.count() > 1 }, 100*time.Millisecond, 5*time.Millisecond)
+
+	data, err := service.store.LoadSession(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("session"), data)
+}
+
+func TestALateErrorOfAnEarlierConnectionKeepsTheCurrentOne(t *testing.T) {
+	ctx := context.Background()
+	rpc := newSupergroupRPC()
+	rpc.getChannelsErrs = []error{tgerr.New(401, "AUTH_KEY_UNREGISTERED"), tgerr.New(401, "AUTH_KEY_UNREGISTERED")}
+
+	var log connectionLog
+
+	service := newEnabledTestService(t, serveAfterLogIn(rpc, &log))
+	require.NoError(t, service.start(ctx))
+
+	first, err := service.connection(ctx)
+	require.NoError(t, err)
+
+	_, err = first.ChannelsGetChannels(ctx, nil)
+	require.Error(t, err)
+	require.Eventually(t, func() bool {
+		current, err := service.connection(ctx)
+
+		return err == nil && current != first
+	}, 5*time.Second, time.Millisecond)
+
+	// The earlier connection is gone; its request fails again, late.
+	_, err = first.ChannelsGetChannels(ctx, nil)
+	require.Error(t, err)
+
+	assert.Never(t, func() bool { return log.count() > 2 }, 100*time.Millisecond, 5*time.Millisecond)
 }

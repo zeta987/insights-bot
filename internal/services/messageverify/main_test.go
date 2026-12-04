@@ -22,6 +22,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent"
 	"github.com/nekomeowww/insights-bot/internal/configs"
 	"github.com/nekomeowww/insights-bot/internal/datastore"
+	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/pkg/logger"
 )
 
@@ -66,23 +67,45 @@ func newTestBotID(t *testing.T) int64 {
 }
 
 type tombstoneCall struct {
-	chatID     int64
-	basicGroup bool
+	chatID int64
+	// migratedAt is the migration time of a tombstone that leaves rows
+	// carried over from a basic group alone, or 0.
+	migratedAt int64
 	messageIDs []int64
 }
 
+// fakeTombstoner is the Histories of the tests.
 type fakeTombstoner struct {
 	mu    sync.Mutex
 	calls []tombstoneCall
 	err   error
+
+	migrations   map[int64]chathistories.ChatMigration
+	migrationErr error
 }
 
 func (f *fakeTombstoner) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
 	return f.record(tombstoneCall{chatID: chatID, messageIDs: messageIDs})
 }
 
-func (f *fakeTombstoner) TombstoneBasicGroupChatHistories(messageIDs []int64) error {
-	return f.record(tombstoneCall{basicGroup: true, messageIDs: messageIDs})
+func (f *fakeTombstoner) TombstoneMigratedChatHistories(chatID int64, migration chathistories.ChatMigration, messageIDs []int64) error {
+	return f.record(tombstoneCall{chatID: chatID, migratedAt: migration.MigratedAt, messageIDs: messageIDs})
+}
+
+func (f *fakeTombstoner) FindChatMigration(_ context.Context, chatID int64) (*chathistories.ChatMigration, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.migrationErr != nil {
+		return nil, f.migrationErr
+	}
+
+	migration, ok := f.migrations[chatID]
+	if !ok {
+		return nil, nil
+	}
+
+	return &migration, nil
 }
 
 func (f *fakeTombstoner) record(call tombstoneCall) error {
@@ -290,9 +313,15 @@ const (
 )
 
 func newHistories(chatID int64, messageIDs ...int64) []*ent.ChatHistories {
+	return newHistoriesSentAt(chatID, 0, messageIDs...)
+}
+
+// newHistoriesSentAt returns histories of messages sent at chattedAt, in Unix
+// milliseconds.
+func newHistoriesSentAt(chatID, chattedAt int64, messageIDs ...int64) []*ent.ChatHistories {
 	histories := make([]*ent.ChatHistories, 0, len(messageIDs))
 	for _, messageID := range messageIDs {
-		histories = append(histories, &ent.ChatHistories{ChatID: chatID, MessageID: messageID, Text: secretText})
+		histories = append(histories, &ent.ChatHistories{ChatID: chatID, MessageID: messageID, ChattedAt: chattedAt, Text: secretText})
 	}
 
 	return histories

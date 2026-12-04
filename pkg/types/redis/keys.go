@@ -41,6 +41,14 @@ const (
 	RecapSubscribeRecapStartCommandContext1 Key = "recap/subscribe_recap/start_command_context/%s"
 )
 
+// Chat migration keys.
+
+const (
+	// ChatMigration1 is the key for the marker of a supergroup that was upgraded from a basic group, a JSON object of from_chat_id and migrated_at_ms.
+	// params: supergroup chat id
+	ChatMigration1 Key = "chat_migration/%d"
+)
+
 // Common keys.
 
 const (
@@ -70,6 +78,10 @@ const (
 	// MTProtoBotChannelAccessHashes1 is the key for the access hash of every supergroup the bot account checked messages in.
 	// params: bot id
 	MTProtoBotChannelAccessHashes1 Key = "mtproto/bot/%d/channel_access_hashes" // Hash
+
+	// MTProtoBotChannelTopMessageIDs1 is the key for the highest message ID the bot account saw present in every supergroup it checked messages in, scored by that ID.
+	// params: bot id
+	MTProtoBotChannelTopMessageIDs1 Key = "mtproto/bot/%d/channel_top_message_ids" // SortedSet
 )
 
 // Rate limits.

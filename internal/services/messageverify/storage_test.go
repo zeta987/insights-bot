@@ -2,6 +2,7 @@ package messageverify
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/gotd/td/session"
@@ -78,12 +79,41 @@ func TestRedisStoreAccessHashes(t *testing.T) {
 	assert.False(t, found)
 }
 
+func TestRedisStoreTopMessageIDs(t *testing.T) {
+	ctx := context.Background()
+	store := newRedisStore(testRedis, newTestBotID(t))
+
+	_, found, err := store.channelTopMessageID(ctx, testChannelID)
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	require.NoError(t, store.raiseChannelTopMessageID(ctx, testChannelID, 50))
+	require.NoError(t, store.raiseChannelTopMessageID(ctx, testChannelID, 20), "a lower ID never lowers the mark")
+	require.NoError(t, store.raiseChannelTopMessageID(ctx, testChannelID+1, 7))
+
+	top, found, err := store.channelTopMessageID(ctx, testChannelID)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, 50, top)
+
+	require.NoError(t, store.raiseChannelTopMessageID(ctx, testChannelID, math.MaxInt32))
+
+	top, _, err = store.channelTopMessageID(ctx, testChannelID)
+	require.NoError(t, err)
+	assert.Equal(t, math.MaxInt32, top, "message IDs fit a score exactly")
+
+	top, _, err = store.channelTopMessageID(ctx, testChannelID+1)
+	require.NoError(t, err)
+	assert.Equal(t, 7, top)
+}
+
 func TestRedisStoreWipe(t *testing.T) {
 	ctx := context.Background()
 	store := newRedisStore(testRedis, newTestBotID(t))
 
 	require.NoError(t, store.StoreSession(ctx, []byte("session")))
 	require.NoError(t, store.setChannelAccessHash(ctx, testChannelID, testAccessHash))
+	require.NoError(t, store.raiseChannelTopMessageID(ctx, testChannelID, 5))
 
 	require.NoError(t, store.wipe(ctx))
 
@@ -91,6 +121,10 @@ func TestRedisStoreWipe(t *testing.T) {
 	require.ErrorIs(t, err, session.ErrNotFound)
 
 	_, found, err := store.channelAccessHash(ctx, testChannelID)
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	_, found, err = store.channelTopMessageID(ctx, testChannelID)
 	require.NoError(t, err)
 	assert.False(t, found)
 }
