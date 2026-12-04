@@ -56,6 +56,8 @@ func (h *Handlers) Install(dispatcher *tgbot.Dispatcher) {
 			HelpMessage: func(c *tgbot.Context) string {
 				return c.T("commands.groups.summarization.commands.smr.help")
 			},
+			// Hardly used; hidden before it is removed.
+			Hidden: true,
 		},
 	})
 

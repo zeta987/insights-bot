@@ -91,20 +91,7 @@ Arguments: None
 
 By sending `/configure_recap` command, the bot will send you a message with options you can interact with. Click the buttons to choose the settings you want to configure.
 
-#### Change the bot language of a group
-
-> **Warning**
-> **This command is not available in Slack/Discord integration currently.**
-
-Command: `/language`
-
-Arguments: None
-
-```txt
-/language
-```
-
-By sending `/language` command in a group, an admin gets buttons to switch the language of the bot's buttons and messages in that group between English, 繁體中文 and 简体中文. Groups start in English, and `/configure_recap` shows the same buttons. Recaps written by the model keep the language set by `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE`. In private chats the bot follows the language of your Telegram app.
+The same message has a language row: an admin can switch the language of the bot's buttons and messages in that group between English, 繁體中文 and 简体中文. Groups start in English. Recaps written by the model keep the language set by `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE`. In private chats the bot follows the language of your Telegram app.
 
 #### Summarize chat histories or Recap
 

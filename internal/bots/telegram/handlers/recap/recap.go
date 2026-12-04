@@ -58,6 +58,8 @@ func (h *Handlers) Install(dispatcher *tgbot.Dispatcher) {
 			HelpMessage: func(c *tgbot.Context) string {
 				return c.T("commands.groups.recap.commands.language.help")
 			},
+			// /configure_recap has the same language buttons.
+			Hidden: true,
 		},
 		{
 			Command: "recap_forwarded_start",
@@ -79,6 +81,8 @@ func (h *Handlers) Install(dispatcher *tgbot.Dispatcher) {
 			HelpMessage: func(c *tgbot.Context) string {
 				return c.T("commands.groups.recap.commands.subscribeRecap.help")
 			},
+			// Hardly used; hidden before it is removed.
+			Hidden: true,
 		},
 		{
 			Command: "unsubscribe_recap",
@@ -86,6 +90,8 @@ func (h *Handlers) Install(dispatcher *tgbot.Dispatcher) {
 			HelpMessage: func(c *tgbot.Context) string {
 				return c.T("commands.groups.recap.commands.unsubscribeRecap.help")
 			},
+			// Hardly used; hidden before it is removed.
+			Hidden: true,
 		},
 	})
 

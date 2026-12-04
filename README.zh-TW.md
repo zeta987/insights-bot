@@ -89,20 +89,7 @@ Insights Bot 內建了一系列指令，在 Telegram 中與機器人對話時，
 
 透過傳送 `/configure_recap` 指令，機器人會傳送一則附有可互動選項的訊息，點選按鈕即可選擇想要設定的項目。
 
-#### 切換群組的機器人語言
-
-> **Warning**
-> **此指令目前無法在 Slack/Discord 整合中使用。**
-
-指令：`/language`
-
-參數：無
-
-```txt
-/language
-```
-
-在群組中傳送 `/language` 指令後，管理員可以用按鈕把機器人在該群組的按鈕與訊息切換為 English、繁體中文或简体中文。群組預設為英文，`/configure_recap` 也有同樣的按鈕。模型寫出的回顧內容仍依 `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE` 設定的語言。在私人聊天中，機器人會跟隨你的 Telegram App 語言。
+同一則訊息裡也有語言列，管理員可以把機器人在該群組的按鈕與訊息切換為 English、繁體中文或简体中文。群組預設為英文。模型寫出的回顧內容仍依 `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE` 設定的語言。在私人聊天中，機器人會跟隨你的 Telegram App 語言。
 
 #### 聊天記錄回顧
 

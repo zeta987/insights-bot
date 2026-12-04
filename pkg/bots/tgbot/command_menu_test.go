@@ -53,7 +53,8 @@ recap:
 `
 
 // newCommandMenuDispatcher returns a dispatcher with the built-in commands
-// and one feature command, /recap, plus /secret, which has no help text.
+// and one feature command, /recap, plus /secret, which has no help text, and
+// /old, which is hidden.
 func newCommandMenuDispatcher(t *testing.T) *Dispatcher {
 	t.Helper()
 
@@ -76,6 +77,7 @@ func newCommandMenuDispatcher(t *testing.T) *Dispatcher {
 	dispatcher.OnCommandGroup(func(*Context) string { return "Recap" }, []Command{
 		{Command: "recap", HelpMessage: func(c *Context) string { return c.T("recap.help") }, Handler: NewHandler(func(*Context) (Response, error) { return nil, nil })},
 		{Command: "secret", Handler: NewHandler(func(*Context) (Response, error) { return nil, nil })},
+		{Command: "old", HelpMessage: func(c *Context) string { return c.T("recap.help") }, Handler: NewHandler(func(*Context) (Response, error) { return nil, nil }), Hidden: true},
 	})
 
 	return dispatcher
@@ -89,7 +91,7 @@ func TestCommandMenuListsFeaturesBeforeBuiltInCommands(t *testing.T) {
 		{Command: "start", Description: "Start the bot"},
 		{Command: "help", Description: "Show help"},
 		{Command: "cancel", Description: "Cancel the current operation"},
-	}, dispatcher.CommandMenu(i18n.LanguageEnglish), "a command without help text is left out")
+	}, dispatcher.CommandMenu(i18n.LanguageEnglish), "hidden commands and commands without help text are left out")
 
 	assert.Equal(t, "回顧聊天", dispatcher.CommandMenu(i18n.LanguageTraditionalChinese)[0].Description)
 }

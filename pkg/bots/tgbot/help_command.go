@@ -13,6 +13,15 @@ type Command struct {
 	Command     string
 	HelpMessage func(*Context) string
 	Handler     Handler
+	// Hidden keeps the command out of /help and the command menu. It still
+	// works when typed, for commands on their way out.
+	Hidden bool
+}
+
+// visibleCommands returns the commands of a group that /help and the command
+// menu list.
+func visibleCommands(commands []Command) []Command {
+	return lo.Filter(commands, func(command Command, _ int) bool { return !command.Hidden })
 }
 
 type commandGroup struct {
@@ -64,9 +73,14 @@ func (h *helpCommandHandler) handle(c *Context) (Response, error) {
 	}
 
 	for _, group := range h.commandGroups {
+		commands := visibleCommands(group.commands)
+		if len(commands) == 0 {
+			continue
+		}
+
 		commandHelpMessages := make([]string, 0)
 
-		for _, cmd := range group.commands {
+		for _, cmd := range commands {
 			commandHelpMessage := strings.Builder{}
 
 			commandHelpMessage.WriteString("/")

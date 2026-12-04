@@ -52,8 +52,8 @@ func PlainCommandDescription(help string) string {
 // CommandMenu returns the registered commands with their help texts in
 // language, as plain text, for descriptions: first the commands of the bot's
 // features in the order they were registered, then the dispatcher's own.
-// Commands without a help text are left out, as Telegram requires a
-// description.
+// Hidden commands, and commands without a help text, which Telegram would
+// refuse, are left out.
 func (d *Dispatcher) CommandMenu(language string) []tgbotapi.BotCommand {
 	c := &Context{Logger: d.Logger, I18n: d.I18n, language: language}
 
@@ -63,7 +63,7 @@ func (d *Dispatcher) CommandMenu(language string) []tgbotapi.BotCommand {
 	seen := make(map[string]bool)
 
 	for _, group := range groups {
-		for _, command := range group.commands {
+		for _, command := range visibleCommands(group.commands) {
 			if command.HelpMessage == nil || seen[command.Command] {
 				continue
 			}

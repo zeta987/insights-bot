@@ -93,20 +93,7 @@ A: https://www.example.com
 
 通过在群组中发送 `/configure_recap` 命令，机器人会发送一条消息并包含一些选项，点击按钮来选择你想要配置的项目。
 
-#### 切换群组的机器人语言
-
-> **Warning**
-> **该命令目前不能在 Slack/Discord 平台上使用**
-
-命令：`/language`
-
-参数：None
-
-```txt
-/language
-```
-
-在群组中发送 `/language` 命令后，管理员可以通过按钮把机器人在该群组的按钮和消息切换为 English、繁體中文或简体中文。群组默认使用英文，`/configure_recap` 中也有同样的按钮。模型写出的回顾内容仍使用 `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE` 设置的语言。在私聊中，机器人会跟随你的 Telegram App 语言。
+同一条消息里也有语言行，管理员可以把机器人在该群组的按钮和消息切换为 English、繁體中文或简体中文。群组默认使用英文。模型写出的回顾内容仍使用 `CHAT_HISTORIES_SUMMARIZATION_LANGUAGE` 设置的语言。在私聊中，机器人会跟随你的 Telegram App 语言。
 
 #### 总结聊天记录
 
