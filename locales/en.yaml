@@ -164,7 +164,7 @@ modules:
   telegram:
     chatMigration:
       notification: |
-        {{.Name}} @{{.Username}} has observed your group's upgrading to a <b>supergroup</b>, where the group ID will change. Rest assured, we've smoothly transitioned all historical data to the new group ID, while maintaining all your settings unaltered. However, due to Telegram's limitations, message IDs from before the upgrade won't match those sent after and will thus be excluded from future summaries. We regret any inconvenience caused by such migrations.
+        {{.Name}} @{{.Username}} has observed your group's upgrading to a <b>supergroup</b>, where the group ID will change. Rest assured, we've smoothly transitioned all historical data to the new group ID, while maintaining all your settings unaltered. However, due to Telegram's limitations, messages sent before the upgrade keep IDs that don't belong to the new group, so recaps that still include them can't link back to those messages. We regret any inconvenience caused by such migrations.
 
     welcome:
       messageSuperGroup: |
