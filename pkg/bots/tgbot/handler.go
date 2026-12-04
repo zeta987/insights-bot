@@ -137,10 +137,26 @@ func processExceptionError(ctx *Context, chatID int64, e ExceptionError) Respons
 		message = ctx.T("system.errors.unexpected")
 	}
 	if e.editMessage != nil && e.editMessage.MessageID != 0 {
-		return NewEditMessageText(chatID, e.editMessage.MessageID, message)
+		// An edit without a reply markup removes the inline keyboard of the
+		// message, so a markup set on e is sent along to keep its buttons.
+		returns := NewEditMessageText(chatID, e.editMessage.MessageID, message)
+		if e.replyMarkup != nil {
+			returns = NewEditMessageTextAndReplyMarkup(chatID, e.editMessage.MessageID, message, *e.replyMarkup)
+		}
+		if e.parseMode == tgbotapi.ModeHTML {
+			returns = returns.WithParseModeHTML()
+		}
+
+		return returns
 	}
 	if e.replyToMessageID != 0 {
 		returns := NewMessageReplyTo(chatID, message, e.replyToMessageID)
+		if e.parseMode == tgbotapi.ModeHTML {
+			returns = returns.WithParseModeHTML()
+		}
+		if e.replyMarkup != nil {
+			returns = returns.WithReplyMarkup(*e.replyMarkup)
+		}
 		if e.deleteLaterForUserID != 0 && e.deleteLaterChatID != 0 {
 			returns = returns.WithDeleteLater(e.deleteLaterForUserID, e.deleteLaterChatID)
 		}
@@ -149,6 +165,12 @@ func processExceptionError(ctx *Context, chatID int64, e ExceptionError) Respons
 	}
 
 	returns := NewMessage(chatID, message)
+	if e.parseMode == tgbotapi.ModeHTML {
+		returns = returns.WithParseModeHTML()
+	}
+	if e.replyMarkup != nil {
+		returns = returns.WithReplyMarkup(*e.replyMarkup)
+	}
 	if e.deleteLaterForUserID != 0 && e.deleteLaterChatID != 0 {
 		returns = returns.WithDeleteLater(e.deleteLaterForUserID, e.deleteLaterChatID)
 	}

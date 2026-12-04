@@ -118,6 +118,7 @@ commands:
           changed: Bot 语言已切换为 {{ .Language }}。
           toast: 已切换为 {{ .Language }}
           unchanged: 当前已经是 {{ .Language }}
+          notYourPanel: 这是其他管理员打开的面板，请发送 /language 打开你自己的面板。
           adminsOnly: 只有群组管理员可以切换语言。
           checkFailed: 暂时无法确认你的管理员身份，请稍后再试。
           saveFailed: 语言切换失败，请稍后再试。
@@ -228,7 +229,7 @@ modules:
         requestedByWithHours: "用户 {{ .Initiator }} 发起 **{{ .Hours }} 小时**总结"
         unknownUser: 未知用户
         subscriptionNotice: "这是你订阅的 **{{ .ChatTitle }}** 群组定时聊天回顾。"
-        generalGroupNotice: 普通群组来源暂时不显示原消息引用；升级为 supergroup 后即可创建链接。
+        generalGroupNotice: 普通群组来源暂时不显示原消息引用；升级为超级群组后即可创建链接。
         folds:
           condensed: 浓缩总结
           detailed: 详细总结

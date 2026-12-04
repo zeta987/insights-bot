@@ -113,12 +113,27 @@ func currentKeyboard(msg *tgbotapi.Message) tgbotapi.InlineKeyboardMarkup {
 
 // withConfigureMenu makes e edit the /configure_recap menu in msg, the
 // message of the callback query, so that it shows the instruction and the
-// localized failure under failureKey.
+// localized failure under failureKey. The buttons stay, and the text is
+// HTML like the rest of the menu.
 func withConfigureMenu(c *tgbot.Context, msg *tgbotapi.Message, e tgbot.ExceptionError, failureKey string) tgbot.ExceptionError {
 	return e.
 		WithMessage(configureRecapText(c, c.T(failureKey))).
 		WithEdit(msg).
-		WithReplyMarkup(currentKeyboard(msg))
+		WithReplyMarkup(currentKeyboard(msg)).
+		WithParseModeHTML()
+}
+
+// isStandaloneLanguagePanel reports whether msg is the /language panel,
+// whose keyboard starts with the language header, rather than the
+// /configure_recap menu, which starts with the recap header.
+func isStandaloneLanguagePanel(msg *tgbotapi.Message) bool {
+	if msg == nil || msg.ReplyMarkup == nil || len(msg.ReplyMarkup.InlineKeyboard) == 0 {
+		return false
+	}
+
+	firstRow := msg.ReplyMarkup.InlineKeyboard[0]
+
+	return len(firstRow) == 1 && firstRow[0].Text == languageHeaderText
 }
 
 // configureRefusal turns an error of a permission check in a configure
@@ -149,7 +164,7 @@ func (h *CallbackQueryHandler) configureRefusal(c *tgbot.Context, msg *tgbotapi.
 // editConfigureMenu re-renders the /configure_recap menu in msg with the
 // current settings and statusLine under the instruction.
 func (h *CallbackQueryHandler) editConfigureMenu(c *tgbot.Context, msg *tgbotapi.Message, fromID int64, statusLine string) (tgbot.Response, error) {
-	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, msg.Chat.ID, msg.Chat.Title, fromID, statusLine)
+	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, c.Bot.AssignOneCallbackQueryData, msg.Chat.ID, msg.Chat.Title, fromID, statusLine)
 	if err != nil {
 		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.unavailable")
 	}
@@ -268,6 +283,15 @@ func (h *CallbackQueryHandler) handleCallbackQueryComplete(c *tgbot.Context) (tg
 
 	err := c.BindFromCallbackQueryData(&actionData)
 	if err != nil {
+		// The /language panel shares this route; rewriting it with the
+		// /configure_recap text would turn it into the wrong menu.
+		if isStandaloneLanguagePanel(msg) {
+			h.logger.Error("failed to bind complete callback query data", zap.Error(err), zap.Int64("chat_id", chatID))
+			answer.alert(c.T("system.errors.invalidCallbackAction"))
+
+			return nil, nil
+		}
+
 		return nil, withConfigureMenu(c, msg, tgbot.NewExceptionError(err), "commands.groups.recap.commands.configureRecap.errors.applyFailed")
 	}
 	if shouldSkipCallbackQueryHandlingByCheckingActionData(c, actionData, chatID, from.ID) {

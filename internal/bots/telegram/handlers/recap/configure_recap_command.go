@@ -78,8 +78,17 @@ func newRecapMenuState(recapOn bool, options *ent.TelegramChatRecapsOptions, lan
 	return state
 }
 
+// recapSettingsReader reads the recap settings that the /configure_recap
+// menu shows. *tgchats.Model implements it; tests use a fake.
+type recapSettingsReader interface {
+	HasChatHistoriesRecapEnabledForGroups(chatID int64, chatTitle string) (bool, error)
+	FindOneRecapsOption(chatID int64) (*ent.TelegramChatRecapsOptions, error)
+}
+
+var _ recapSettingsReader = (*tgchats.Model)(nil)
+
 // loadRecapMenuState reads the current settings of a group.
-func loadRecapMenuState(c *tgbot.Context, chats *tgchats.Model, chatID int64, chatTitle string) (recapMenuState, error) {
+func loadRecapMenuState(c *tgbot.Context, chats recapSettingsReader, chatID int64, chatTitle string) (recapMenuState, error) {
 	has, err := chats.HasChatHistoriesRecapEnabledForGroups(chatID, chatTitle)
 	if err != nil {
 		return recapMenuState{}, err
@@ -286,13 +295,21 @@ func configureRecapText(c *tgbot.Context, statusLine string) string {
 
 // renderConfigureRecapMenu loads the settings of a group and renders the
 // /configure_recap menu text and keyboard in the language of c.
-func renderConfigureRecapMenu(c *tgbot.Context, chats *tgchats.Model, chatID int64, chatTitle string, fromID int64, statusLine string) (string, tgbotapi.InlineKeyboardMarkup, error) {
+func renderConfigureRecapMenu(
+	c *tgbot.Context,
+	chats recapSettingsReader,
+	assign callbackDataAssigner,
+	chatID int64,
+	chatTitle string,
+	fromID int64,
+	statusLine string,
+) (string, tgbotapi.InlineKeyboardMarkup, error) {
 	state, err := loadRecapMenuState(c, chats, chatID, chatTitle)
 	if err != nil {
 		return "", tgbotapi.InlineKeyboardMarkup{}, err
 	}
 
-	markup, err := newRecapInlineKeyboardMarkup(c, c.Bot.AssignOneCallbackQueryData, chatID, fromID, state)
+	markup, err := newRecapInlineKeyboardMarkup(c, assign, chatID, fromID, state)
 	if err != nil {
 		return "", tgbotapi.InlineKeyboardMarkup{}, err
 	}
@@ -326,7 +343,7 @@ func (h *CommandHandler) handleConfigureRecapCommand(c *tgbot.Context) (tgbot.Re
 			WithReply(c.Update.Message)
 	}
 
-	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, chatID, c.Update.Message.Chat.Title, c.Update.Message.From.ID, "")
+	text, markup, err := renderConfigureRecapMenu(c, h.tgchats, c.Bot.AssignOneCallbackQueryData, chatID, c.Update.Message.Chat.Title, c.Update.Message.From.ID, "")
 	if err != nil {
 		return nil, tgbot.
 			NewExceptionError(err).

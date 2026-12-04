@@ -81,7 +81,7 @@ func TestBuildRichRecapSummaryAddsAutomaticAndSubscriptionNotices(t *testing.T) 
 			"_自動產生 **4 小時**總結_\n\n" +
 			"> 📬 這是你訂閱的 **TG BOT 測試** 群組定時聊天回顧。\n\n" +
 			"<details><summary>濃縮總結</summary>\n\n摘要\n\n</details>\n\n" +
-			"> 💡 一般群組來源暫時不顯示原訊息引用；升級為 supergroup 後即可建立連結。\n\n" +
+			"> 💡 一般群組來源暫時不顯示原訊息引用；升級為超級群組後即可建立連結。\n\n" +
 			"<details><summary>詳細總結</summary>\n\n## 主題\n\n詳細內容\n\n</details>\n\n" +
 			"<details><summary>模型資訊</summary>\n\n" +
 			"- 濃縮總結：資訊不可用\n" +
@@ -150,6 +150,40 @@ func TestRichRecapHeadingPreservesCompleteGroupName(t *testing.T) {
 
 	simplified := testRecapLocale(t, i18n.LanguageSimplifiedChinese)
 	require.Equal(t, "# 【每日】聊天回顾", richRecapHeading(simplified, "每日"))
+}
+
+func TestRichRecapHeadingOnlyUnwrapsOneBracketPair(t *testing.T) {
+	expected := map[string]map[string]string{
+		i18n.LanguageEnglish: {
+			// One pair around a name loses the brackets.
+			"【 每日 】": "# Chat recap: 每日",
+			// Two pairs, an empty pair, a pair inside the name or an
+			// unclosed pair are kept as they are.
+			"【公告】【閒聊】": "# Chat recap: 【公告】【閒聊】",
+			"【】":       "# Chat recap: 【】",
+			"【 】":      "# Chat recap: 【 】",
+			"【A【B】】":   "# Chat recap: 【A【B】】",
+			"【公告":      "# Chat recap: 【公告",
+		},
+		i18n.LanguageTraditionalChinese: {
+			"【 每日 】":   "# 【每日】聊天回顧",
+			"【公告】【閒聊】": "# 【【公告】【閒聊】】聊天回顧",
+			"【】":       "# 【【】】聊天回顧",
+			"【 】":      "# 【【 】】聊天回顧",
+			"【A【B】】":   "# 【【A【B】】】聊天回顧",
+			"【公告":      "# 【【公告】聊天回顧",
+		},
+	}
+
+	for _, language := range testedRecapLanguages {
+		t.Run(language, func(t *testing.T) {
+			locale := testRecapLocale(t, language)
+
+			for title, heading := range expected[language] {
+				require.Equal(t, heading, richRecapHeading(locale, title), title)
+			}
+		})
+	}
 }
 
 func TestRichRecapUserMentionLocalizesUnknownUser(t *testing.T) {
