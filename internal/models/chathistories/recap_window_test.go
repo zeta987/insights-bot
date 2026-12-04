@@ -68,7 +68,9 @@ func TestRecapWindowWaitsForAnEditInProgress(t *testing.T) {
 	}()
 
 	requireBlocked(t, windows, "the window read")
-	require.NoError(t, f.model.storeEditedHistory(f.chatID, 103, "rewritten", "rewritten"))
+	held, err := f.model.storeEditedHistory(f.chatID, 103, 0, "rewritten", "rewritten")
+	require.NoError(t, err)
+	require.True(t, held)
 
 	editedAt := storedHistory(t, f.chatID, 103).UpdatedAt
 

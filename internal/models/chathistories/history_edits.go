@@ -38,10 +38,29 @@ func (m *Model) lockHistoryWrites() func() {
 	return m.historyWriteMu.Unlock
 }
 
+// sentSince keeps rows sent after since, in Unix milliseconds, or every row
+// when since is 0. An upgraded supergroup keeps the rows carried over from
+// its basic group, whose message IDs can name another message of the
+// supergroup; writes for a message of the supergroup skip them with the
+// migration time as since.
+func sentSince(since int64) predicate.ChatHistories {
+	if since <= 0 {
+		return func(*sql.Selector) {}
+	}
+
+	return chathistories.ChattedAtGT(since)
+}
+
 // TombstoneTelegramChatHistories clears the stored content of messages of a
 // chat: their text, the copy of the message they replied to, and the copy
 // replies to them keep. Messages that were never recorded are skipped.
 func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64) error {
+	return m.tombstoneHistories(chatID, messageIDs, 0)
+}
+
+// tombstoneHistories is TombstoneTelegramChatHistories for rows sent after
+// since; see sentSince.
+func (m *Model) tombstoneHistories(chatID int64, messageIDs []int64, since int64) error {
 	messageIDs = lo.Uniq(messageIDs)
 	if len(messageIDs) == 0 {
 		return nil
@@ -60,6 +79,7 @@ func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64)
 			Where(
 				chathistories.ChatID(chatID),
 				chathistories.MessageIDIn(messageIDs...),
+				sentSince(since),
 			).
 			SetText("").
 			SetRepliedToText("").
@@ -77,6 +97,7 @@ func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64)
 				chathistories.ChatID(chatID),
 				chathistories.RepliedToMessageIDIn(messageIDs...),
 				chathistories.RepliedToTextNEQ(""),
+				sentSince(since),
 			).
 			SetRepliedToText("").
 			Save(context.Background())
@@ -100,20 +121,25 @@ func (m *Model) TombstoneTelegramChatHistories(chatID int64, messageIDs []int64)
 // storeEditedHistory writes an edit of a message: every row of the message
 // is marked edited, rows that are not tombstones get text, and replies get
 // replyText as their copy of the message unless the message is a tombstone.
-// Callers hold lockHistoryWrites.
-func (m *Model) storeEditedHistory(chatID, messageID int64, text, replyText string) error {
+// Only rows sent after since are written; see sentSince. It reports whether
+// anything of the message is stored: a row of it, or a recorded reply that
+// keeps a copy of it. Callers hold lockHistoryWrites.
+func (m *Model) storeEditedHistory(chatID, messageID, since int64, text, replyText string) (bool, error) {
 	ctx := context.Background()
 
-	return m.withHistoriesTx(ctx, func(tx *ent.Tx) error {
+	var held bool
+
+	err := m.withHistoriesTx(ctx, func(tx *ent.Tx) error {
 		now := time.Now().UnixMilli()
 
 		// Tombstones are marked edited too, which only matters for recaps
 		// that a late edit would otherwise leave untouched.
-		_, err := tx.ChatHistories.
+		rows, err := tx.ChatHistories.
 			Update().
 			Where(
 				chathistories.ChatID(chatID),
 				chathistories.MessageID(messageID),
+				sentSince(since),
 			).
 			SetUpdatedAt(now).
 			Save(ctx)
@@ -127,6 +153,7 @@ func (m *Model) storeEditedHistory(chatID, messageID int64, text, replyText stri
 				chathistories.ChatID(chatID),
 				chathistories.MessageID(messageID),
 				chathistories.TextNEQ(""),
+				sentSince(since),
 			).
 			SetText(text).
 			Save(ctx)
@@ -144,12 +171,34 @@ func (m *Model) storeEditedHistory(chatID, messageID int64, text, replyText stri
 				chathistories.TextNEQ(""),
 				chathistories.RepliedToTextNEQ(replyText),
 				repliedMessageNotTombstoned(),
+				sentSince(since),
 			).
 			SetRepliedToText(replyText).
 			Save(ctx)
+		if err != nil {
+			return err
+		}
+
+		if rows > 0 {
+			held = true
+
+			return nil
+		}
+
+		held, err = tx.ChatHistories.
+			Query().
+			Where(
+				chathistories.ChatID(chatID),
+				chathistories.RepliedToMessageID(messageID),
+				chathistories.TextNEQ(""),
+				sentSince(since),
+			).
+			Exist(ctx)
 
 		return err
 	})
+
+	return held, err
 }
 
 // repliedMessageNotTombstoned keeps rows whose replied-to message is not a

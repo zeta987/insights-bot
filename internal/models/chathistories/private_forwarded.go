@@ -220,10 +220,11 @@ return 1
 // /recap_forwarded batch of its sender, which keeps its own copy of every
 // message sent while the session is on: the copy gets text, or is removed
 // when text is empty. Messages of other chats and messages the batch does not
-// hold are left alone, and no batch is ever created.
-func (m *Model) syncPrivateForwardedReplayEdit(message *tgbotapi.Message, text string) error {
+// hold are left alone, and no batch is ever created. It reports whether the
+// batch held the message.
+func (m *Model) syncPrivateForwardedReplayEdit(message *tgbotapi.Message, text string) (bool, error) {
 	if m.redis == nil || message.From == nil || message.Chat == nil || !message.Chat.IsPrivate() {
-		return nil
+		return false, nil
 	}
 
 	replacement := ""
@@ -238,7 +239,7 @@ func (m *Model) syncPrivateForwardedReplayEdit(message *tgbotapi.Message, text s
 		[]string{strconv.Itoa(message.MessageID), replacement},
 	).AsInt64()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if replaced > 0 {
@@ -249,7 +250,7 @@ func (m *Model) syncPrivateForwardedReplayEdit(message *tgbotapi.Message, text s
 		)
 	}
 
-	return nil
+	return replaced > 0, nil
 }
 
 func (m *Model) FindPrivateForwardedChatHistories(userID int64) ([]telegramPrivateForwardedReplayChatHistory, error) {

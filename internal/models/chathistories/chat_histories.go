@@ -329,19 +329,19 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 	}
 
 	chatID, messageID := message.Chat.ID, int64(message.MessageID)
+	since := m.editableSince(message.Chat)
 
 	provisional := m.provisionalHistoryText(message)
 	if provisional == "" {
-		return m.tombstoneEdit(message, nil)
+		return m.tombstoneEdit(message, since, nil)
 	}
 
 	// The composed text below replaces the provisional one, so a failure here
 	// only leaves the earlier text visible a little longer.
-	batchSynced := true
+	batchHeld, err := m.syncPrivateForwardedReplayEdit(message, provisional)
+	batchSynced := err == nil
 
-	if err := m.syncPrivateForwardedReplayEdit(message, provisional); err != nil {
-		batchSynced = false
-
+	if err != nil {
 		m.logger.Warn("failed to sync the provisional text of an edit to the private forwarded replay batch",
 			zap.Int64("chat_id", chatID),
 			zap.Int64("message_id", messageID),
@@ -349,7 +349,7 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 		)
 	}
 
-	queued, err := m.writeEditedHistory(message, provisional)
+	queued, held, err := m.writeEditedHistory(message, since, provisional)
 	stored := err == nil
 
 	if err != nil {
@@ -360,27 +360,36 @@ func (m *Model) UpdateOneTelegramChatHistory(message *tgbotapi.Message) error {
 		)
 	}
 
+	// Edits reach the bot from every chat it is in, also from groups with
+	// recaps off and from private chats without a /recap_forwarded session,
+	// where nothing is recorded. Composing such an edit would send its text,
+	// links and media to models for nothing, so it ends here once both writes
+	// above have shown that nothing of the message is stored.
+	if stored && batchSynced && !held && !batchHeld {
+		return nil
+	}
+
 	// Replies keep a copy of the message rendered without the forwarded-from
 	// prefix, so one composition serves both.
 	replyText, needsMedia, err := m.composeHistoryText(message, false)
 	if err != nil {
 		// The earlier text must not outlive the edit, even when the new one
 		// cannot be recorded.
-		return m.tombstoneEdit(message, err)
+		return m.tombstoneEdit(message, since, err)
 	}
 	if replyText == "" {
-		return m.tombstoneEdit(message, nil)
+		return m.tombstoneEdit(message, since, nil)
 	}
 
 	var batchErr error
 	if composedEditNeedsWrite(provisional, replyText, batchSynced) {
-		batchErr = m.syncPrivateForwardedReplayEdit(message, replyText)
+		_, batchErr = m.syncPrivateForwardedReplayEdit(message, replyText)
 	}
 
 	// A queued media job holds this version since the provisional write, so
 	// skipping the write keeps queued as that write reported it.
 	if composedEditNeedsWrite(provisional, replyText, stored) {
-		queued, err = m.writeEditedHistory(message, replyText)
+		queued, _, err = m.writeEditedHistory(message, since, replyText)
 		if err != nil {
 			return errors.Join(err, batchErr)
 		}
@@ -427,24 +436,56 @@ func (m *Model) provisionalHistoryText(message *tgbotapi.Message) string {
 }
 
 // writeEditedHistory stores replyText, with the forwarded-from prefix, as the
-// edited text of message; see storeEditedHistory. It reports whether a queued
-// media enrichment job holds the message: the job then rewrites the text from
-// this version.
-func (m *Model) writeEditedHistory(message *tgbotapi.Message, replyText string) (bool, error) {
+// edited text of message in the rows sent after since; see
+// storeEditedHistory, whose report of whether anything of the message is
+// stored it passes on. It also reports whether a queued media enrichment job
+// holds the message: the job then rewrites the text from this version.
+func (m *Model) writeEditedHistory(message *tgbotapi.Message, since int64, replyText string) (queued bool, held bool, err error) {
 	unlock := m.lockHistoryWrites()
 	defer unlock()
 
 	// Handing the version to a queued job before writing keeps the job from
 	// writing the text of an earlier version over this one.
-	queued := m.media != nil && m.media.replaceIfQueued(message)
+	queued = m.media != nil && m.media.replaceIfQueued(message)
 
-	return queued, m.storeEditedHistory(message.Chat.ID, int64(message.MessageID), forwardPrefixed(message, replyText), replyText)
+	held, err = m.storeEditedHistory(message.Chat.ID, int64(message.MessageID), since, forwardPrefixed(message, replyText), replyText)
+
+	return queued, held, err
 }
 
-// tombstoneEdit turns an edited message into a tombstone, in the database and
-// in the /recap_forwarded batch, because the edit left nothing to record or
-// its text could not be composed, as composeErr tells.
-func (m *Model) tombstoneEdit(message *tgbotapi.Message, composeErr error) error {
+// editableSince returns the time, in Unix milliseconds, after which the rows
+// of chat were sent in chat itself: the migration time of a supergroup
+// upgraded from a basic group, whose carried-over rows keep basic group
+// message IDs that can name another message of the supergroup, and 0 for
+// every other chat.
+func (m *Model) editableSince(chat *tgbotapi.Chat) int64 {
+	if chat == nil || !chat.IsSuperGroup() {
+		return 0
+	}
+
+	migration, err := m.FindChatMigration(context.Background(), chat.ID)
+	if err != nil {
+		// Writing to a carried-over row by mistake is better than keeping
+		// the earlier text of the edited message.
+		m.logger.Warn("failed to read the migration marker of a chat, writing to every row of the message",
+			zap.Int64("chat_id", chat.ID),
+			zap.Error(err),
+		)
+
+		return 0
+	}
+	if migration == nil {
+		return 0
+	}
+
+	return migration.MigratedAt
+}
+
+// tombstoneEdit turns an edited message into a tombstone, in the database
+// rows sent after since and in the /recap_forwarded batch, because the edit
+// left nothing to record or its text could not be composed, as composeErr
+// tells.
+func (m *Model) tombstoneEdit(message *tgbotapi.Message, since int64, composeErr error) error {
 	chatID, messageID := message.Chat.ID, int64(message.MessageID)
 
 	if composeErr == nil {
@@ -454,10 +495,12 @@ func (m *Model) tombstoneEdit(message *tgbotapi.Message, composeErr error) error
 		)
 	}
 
+	_, batchErr := m.syncPrivateForwardedReplayEdit(message, "")
+
 	return errors.Join(
 		composeErr,
-		m.syncPrivateForwardedReplayEdit(message, ""),
-		m.TombstoneTelegramChatHistories(chatID, []int64{messageID}),
+		batchErr,
+		m.tombstoneHistories(chatID, []int64{messageID}, since),
 	)
 }
 
@@ -472,7 +515,8 @@ func (m *Model) mayHaveBeenRecorded(message *tgbotapi.Message) bool {
 
 // writeHistoryText stores the enriched text of a message. Enrichment is not
 // an edit, so updated_at is left alone, and a tombstone is never written to:
-// a removed message must not come back.
+// a removed message must not come back. Rows carried over from a basic group
+// are left alone too; see editableSince.
 func (m *Model) writeHistoryText(message *tgbotapi.Message, text string) error {
 	err := m.ent.ChatHistories.
 		Update().
@@ -480,6 +524,7 @@ func (m *Model) writeHistoryText(message *tgbotapi.Message, text string) error {
 			chathistories.ChatID(message.Chat.ID),
 			chathistories.MessageID(int64(message.MessageID)),
 			chathistories.TextNEQ(""),
+			sentSince(m.editableSince(message.Chat)),
 		).
 		SetText(text).
 		Exec(context.Background())
