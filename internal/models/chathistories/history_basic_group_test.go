@@ -70,3 +70,49 @@ func TestTombstoningBasicGroupMessagesStaysInTheCheckedChat(t *testing.T) {
 	assert.Equal(t, "same ID elsewhere", storedHistory(t, other, int(reply)).RepliedToText)
 	assert.Equal(t, []int64{deleted, reply}, windowMessageIDs(t, other))
 }
+
+// Concurrent recaps of one chat may report the same deleted messages at the
+// same time.
+func TestConcurrentTombstonesOfABasicGroupAreIdempotent(t *testing.T) {
+	checked := newEditTestChat(t)
+	other := newEditTestChat(t)
+
+	base := time.Now().UnixNano()
+	deleted, reply, kept := base+1, base+2, base+3
+
+	storeTestHistory(t, checked, telegram.ChatTypeGroup, deleted, 0, "secret", "")
+	storeTestHistory(t, checked, telegram.ChatTypeGroup, reply, deleted, "re: secret", "secret")
+	storeTestHistory(t, checked, telegram.ChatTypeGroup, kept, 0, "kept", "")
+	storeTestHistory(t, other, telegram.ChatTypeGroup, deleted, 0, "same ID elsewhere", "")
+
+	const callers = 8
+
+	errs := make(chan error, callers)
+	start := make(chan struct{})
+
+	for range callers {
+		go func() {
+			<-start
+
+			errs <- model.TombstoneTelegramChatHistories(checked, []int64{deleted})
+		}()
+	}
+
+	close(start)
+
+	for range callers {
+		require.NoError(t, <-errs)
+	}
+
+	assert.Empty(t, storedHistory(t, checked, int(deleted)).Text)
+
+	replyRow := storedHistory(t, checked, int(reply))
+	assert.Equal(t, "re: secret", replyRow.Text)
+	assert.Empty(t, replyRow.RepliedToText)
+	assert.Equal(t, int64(1), replyRow.UpdatedAt)
+
+	assert.Equal(t, "kept", storedHistory(t, checked, int(kept)).Text)
+	assert.Equal(t, []int64{reply, kept}, windowMessageIDs(t, checked))
+	assert.Equal(t, "same ID elsewhere", storedHistory(t, other, int(deleted)).Text)
+	assert.Equal(t, 4, countHistories(t, checked)+countHistories(t, other), "tombstones never add or remove rows")
+}
