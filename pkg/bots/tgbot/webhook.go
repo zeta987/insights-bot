@@ -64,11 +64,36 @@ func decodeWebhookUpdate(r *http.Request) (*tgbotapi.Update, error) {
 	return &update, nil
 }
 
+// allowedUpdates lists every update type the dispatcher or its middlewares
+// act on. Telegram keeps the list from the last setWebhook or getUpdates call
+// that sent one, so it is sent every time: an older list left in place could
+// drop edited messages, and recaps need those to forget text that a member
+// edited away.
+var allowedUpdates = []string{
+	tgbotapi.UpdateTypeMessage,
+	tgbotapi.UpdateTypeEditedMessage,
+	tgbotapi.UpdateTypeChannelPost,
+	tgbotapi.UpdateTypeCallbackQuery,
+	tgbotapi.UpdateTypeMyChatMember,
+}
+
+// newPollingUpdateConfig asks getUpdates for the same update types as the
+// webhook.
+func newPollingUpdateConfig() tgbotapi.UpdateConfig {
+	u := tgbotapi.NewUpdate(0)
+	u.Timeout = 60
+	u.AllowedUpdates = allowedUpdates
+
+	return u
+}
+
 func setWebhook(webhookURL string, bot *tgbotapi.BotAPI) error {
 	webhookConfig, err := tgbotapi.NewWebhook(webhookURL + "/" + bot.Token)
 	if err != nil {
 		return fmt.Errorf("failed to create webhook config: %w", err)
 	}
+
+	webhookConfig.AllowedUpdates = allowedUpdates
 
 	_, err = bot.Request(webhookConfig)
 	if err != nil {

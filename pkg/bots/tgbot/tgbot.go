@@ -154,9 +154,7 @@ func NewBotService(callOpts ...CallOption) (*BotService, error) {
 			return nil, err
 		}
 	} else {
-		u := tgbotapi.NewUpdate(0)
-		u.Timeout = 60
-		bot.updateChan = b.GetUpdatesChan(u)
+		bot.updateChan = b.GetUpdatesChan(newPollingUpdateConfig())
 		bot.puller = bot.puller.WithNotifyChannel(bot.updateChan)
 	}
 
