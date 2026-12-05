@@ -207,6 +207,9 @@ modules:
 
     recap:
       unsubscribeButton: Unsubscribe
+      languageSwitch:
+        unavailable: This language version is no longer available.
+        failed: Failed to switch recap language. Please try again later.
       hourCount:
         singular: "{{ .Count }} hour"
         plural: "{{ .Count }} hours"

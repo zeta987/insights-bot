@@ -53,7 +53,13 @@ type RecapReuse struct {
 type ManualRecapResult struct {
 	LogID     uuid.UUID
 	Summaries []string
-	Trace     *openai.RecapExecutionTrace
+	// UnresolvedSummaries holds the detailed recap parts before
+	// {{tg-ref:...}} reference expansion, aligned with Summaries.
+	UnresolvedSummaries []string
+	// VirtualToReal maps virtual message IDs in UnresolvedSummaries to real
+	// Telegram message IDs for ResolveRichRecapReferences.
+	VirtualToReal map[int64]int64
+	Trace         *openai.RecapExecutionTrace
 	// Reuse is nil when every message was summarized.
 	Reuse *RecapReuse
 	// CondensedSource is the merged detailed recap without source markers.
@@ -94,12 +100,18 @@ func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegra
 		}
 	}
 
-	logID, summaries, trace, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs, canonicalLanguage)
+	summary, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs, canonicalLanguage)
 	if err != nil {
 		return nil, err
 	}
 
-	return &ManualRecapResult{LogID: logID, Summaries: summaries, Trace: trace}, nil
+	return &ManualRecapResult{
+		LogID:               summary.LogID,
+		Summaries:           summary.Summaries,
+		UnresolvedSummaries: summary.UnresolvedSummaries,
+		VirtualToReal:       summary.VirtualToReal,
+		Trace:               summary.Trace,
+	}, nil
 }
 
 // GenRecapCondensed generates the condensed summary of a recap in language
@@ -469,11 +481,13 @@ func (m *Model) mergeReusedRecaps(
 	}
 
 	return &ManualRecapResult{
-		LogID:           logID,
-		Summaries:       []string{resolved},
-		Trace:           trace,
-		Reuse:           reuse,
-		CondensedSource: stripRecapMarkers(sanitized),
+		LogID:               logID,
+		Summaries:           []string{resolved},
+		UnresolvedSummaries: []string{strings.ReplaceAll(sanitized, `\|`, "|")},
+		VirtualToReal:       space.virtualToReal,
+		Trace:               trace,
+		Reuse:               reuse,
+		CondensedSource:     stripRecapMarkers(sanitized),
 	}, nil
 }
 

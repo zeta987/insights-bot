@@ -207,6 +207,9 @@ modules:
 
     recap:
       unsubscribeButton: 取消訂閱
+      languageSwitch:
+        unavailable: 目前無法取得這個語言版本的聊天回顧。
+        failed: 切換聊天回顧語言失敗，請稍後再試。
       hourCount:
         singular: "{{ .Count }} 小時"
         plural: "{{ .Count }} 小時"

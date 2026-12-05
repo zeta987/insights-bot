@@ -1,6 +1,7 @@
 package recap
 
 import (
+	"github.com/nekomeowww/insights-bot/internal/models/chathistories"
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
 	"go.uber.org/fx"
 )
@@ -98,6 +99,8 @@ func (h *Handlers) Install(dispatcher *tgbot.Dispatcher) {
 	dispatcher.OnCancelCommand(h.command.handleRecapForwardedStartShouleCancel, tgbot.NewHandler(h.command.handleRecapForwardedStartCancelCommand))
 	dispatcher.OnStartCommand(tgbot.NewHandler(h.command.handleStartCommandWithPrivateSubscriptionsRecap))
 	dispatcher.OnStartCommand(tgbot.NewHandler(h.command.handleStartCommandWithRecapSubscription))
+
+	dispatcher.OnDirectCallbackQuery(chathistories.RecapLanguageCallbackPrefix, h.callbackQuery.handleCallbackQueryRecapLanguageSwitch)
 
 	dispatcher.OnCallbackQuery(SelectHourAction, tgbot.NewHandler(h.callbackQuery.handleCallbackQuerySelectHours))
 	dispatcher.OnCallbackQuery(configureToggleRoute, tgbot.NewHandler(h.callbackQuery.handleCallbackQueryToggle))

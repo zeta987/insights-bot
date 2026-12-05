@@ -570,7 +570,7 @@ func (h *CallbackQueryHandler) executeSelectHoursRecap(
 		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, locale.FallbackCondensedText(data.Hour))
 	}
 
-	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
+	summaryConfig := chathistories.RichRecapSummaryConfig{
 		Locale:             locale,
 		Title:              groupName,
 		Hours:              int(data.Hour),
@@ -581,9 +581,29 @@ func (h *CallbackQueryHandler) executeSelectHoursRecap(
 		CondensedTrace:     condensedTrace,
 		RecapTrace:         recapTrace,
 		RecapReuse:         recapResult.Reuse,
-	})
+	}
 
-	parts := chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
+	deliveryChatType := telegram.ChatType(c.Update.CallbackQuery.Message.Chat.Type)
+	isGroupPublicDelivery := data.RecapMode != tgchat.AutoRecapSendModeOnlyPrivateSubscriptions &&
+		(deliveryChatType == telegram.ChatTypeGroup || deliveryChatType == telegram.ChatTypeSuperGroup)
+
+	var parts []string
+	if isGroupPublicDelivery {
+		prepared := h.chatHistories.PrepareGroupMultilingualRecap(context.Background(), chathistories.PrepareGroupMultilingualRecapParams{
+			ChatID:            data.ChatID,
+			ChatType:          chatType,
+			DefaultLanguage:   groupLanguage,
+			I18n:              c.I18n,
+			SummaryTemplate:   summaryConfig,
+			CondensedSummary:  condensedSummary,
+			DetailedSummaries: recapResult.UnresolvedSummaries,
+			VirtualToReal:     recapResult.VirtualToReal,
+		})
+		parts = prepared.Parts
+	} else {
+		recapSummary := chathistories.BuildRichRecapSummary(summaryConfig)
+		parts = chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
+	}
 	if len(parts) == 0 {
 		return nil, tgbot.NewMessageError(failedText).WithReply(replyToMessage)
 	}

@@ -760,10 +760,35 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 	return strings.Join(lines, "\n"), nextVirtualID
 }
 
+// RecapWindowSummary holds the generated detailed recap of a window, including
+// both resolved summaries and pre-resolution texts with their virtual-to-real
+// Telegram message ID map so multilingual pre-translation can run before
+// {{tg-ref:...}} expansion.
+type RecapWindowSummary struct {
+	LogID               uuid.UUID
+	Summaries           []string
+	UnresolvedSummaries []string
+	VirtualToReal       map[int64]int64
+	Trace               *openai.RecapExecutionTrace
+}
+
 // SummarizeRecapWindow summarizes the messages of window in language (canonical
 // code, defaulting to "en") and saves the recap, stamped with the time the
 // window was read; see RecapWindow.SnapshotAt.
 func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, window RecapWindow, language string) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	summary, err := m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories, window.DroppedMessageIDs, language)
+	if err != nil {
+		return uuid.Nil, []string{}, summary.Trace, err
+	}
+
+	return summary.LogID, summary.Summaries, summary.Trace, nil
+}
+
+// SummarizeRecapWindowWithReferences summarizes the messages of window in
+// language and returns both resolved summaries and pre-resolution texts with
+// their virtual-to-real Telegram message ID map for multilingual
+// pre-translation before {{tg-ref:...}} expansion.
+func (m *Model) SummarizeRecapWindowWithReferences(chatID int64, chatType telegram.ChatType, window RecapWindow, language string) (*RecapWindowSummary, error) {
 	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories, window.DroppedMessageIDs, language)
 }
 
@@ -774,20 +799,24 @@ func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, w
 // edits made while the recap was generated from leaving pre-edit text
 // reusable. dropped are the sorted message IDs the window left out; a recap
 // whose range contains one is saved without a range, so it is never reused.
-func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64, language string) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64, language string) (*RecapWindowSummary, error) {
 	canonicalLanguage := canonicalRecapLanguage(language)
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
 	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories, canonicalLanguage)
 	if err != nil {
-		return uuid.Nil, []string{}, recapTrace, err
+		return &RecapWindowSummary{Trace: recapTrace}, err
 	}
 
 	resolvedSummaries := make([]string, 0, len(summarizations))
+	unresolvedSummaries := make([]string, 0, len(summarizations))
 	for _, summarization := range summarizations {
 		sanitized := SanitizeDetailedRecapMarkdown(summarization)
 		resolved := strings.TrimSpace(ResolveRichRecapReferences(sanitized, chatID, chatType, virtualToReal))
 		if resolved != "" {
 			resolvedSummaries = append(resolvedSummaries, resolved)
+			// Undo pipe escaping so downstream SanitizeDetailedRecapMarkdown
+			// on default and translated variants never double-escapes pipes.
+			unresolvedSummaries = append(unresolvedSummaries, strings.ReplaceAll(sanitized, `\|`, "|"))
 		}
 	}
 
@@ -811,10 +840,16 @@ func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatTyp
 		SetCreatedAt(snapshotAt).
 		Save(context.Background())
 	if err != nil {
-		return uuid.Nil, make([]string, 0), recapTrace, err
+		return &RecapWindowSummary{Trace: recapTrace}, err
 	}
 
-	return saved.ID, resolvedSummaries, recapTrace, nil
+	return &RecapWindowSummary{
+		LogID:               saved.ID,
+		Summaries:           resolvedSummaries,
+		UnresolvedSummaries: unresolvedSummaries,
+		VirtualToReal:       virtualToReal,
+		Trace:               recapTrace,
+	}, nil
 }
 
 // recapModelName is the model recorded for a recap generated with trace.

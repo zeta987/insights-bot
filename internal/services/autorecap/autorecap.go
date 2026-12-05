@@ -269,7 +269,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	locale := chathistories.NewRecapLocale(m.i18n, groupLanguage)
 
 	// 生成摘要
-	_, summarizations, recapTrace, err := m.chathistories.SummarizeRecapWindow(chatID, chatType, window, groupLanguage)
+	recapSummaryResult, err := m.chathistories.SummarizeRecapWindowWithReferences(chatID, chatType, window, groupLanguage)
 	if err != nil {
 		m.logger.Error(fmt.Sprintf("failed to summarize last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),
@@ -280,8 +280,10 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 		return
 	}
 
+	recapTrace := recapSummaryResult.Trace
+
 	// 過濾空摘要
-	summarizations = lo.Filter(summarizations, func(item string, _ int) bool { return item != "" })
+	summarizations := lo.Filter(recapSummaryResult.Summaries, func(item string, _ int) bool { return item != "" })
 	if len(summarizations) == 0 {
 		m.logger.Warn("summarization is empty",
 			zap.Int64("chat_id", chatID),
@@ -326,7 +328,28 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	var publicParts, subscriberParts []string
 
 	if tgchat.AutoRecapSendMode(options.AutoRecapSendMode) == tgchat.AutoRecapSendModePublicly {
-		publicParts = buildRecapParts("")
+		if chatType == telegram.ChatTypeGroup || chatType == telegram.ChatTypeSuperGroup {
+			prepared := m.chathistories.PrepareGroupMultilingualRecap(context.Background(), chathistories.PrepareGroupMultilingualRecapParams{
+				ChatID:          chatID,
+				ChatType:        chatType,
+				DefaultLanguage: groupLanguage,
+				I18n:            m.i18n,
+				SummaryTemplate: chathistories.RichRecapSummaryConfig{
+					Title:              chatTitle,
+					Hours:              hours,
+					Automatic:          true,
+					GeneralGroupNotice: chatType == telegram.ChatTypeGroup,
+					CondensedTrace:     condensedTrace,
+					RecapTrace:         recapTrace,
+				},
+				CondensedSummary:  condensedSummary,
+				DetailedSummaries: recapSummaryResult.UnresolvedSummaries,
+				VirtualToReal:     recapSummaryResult.VirtualToReal,
+			})
+			publicParts = prepared.Parts
+		} else {
+			publicParts = buildRecapParts("")
+		}
 
 		targetChats = append(targetChats, targetChat{
 			chatID:              chatID,
