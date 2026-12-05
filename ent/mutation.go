@@ -3148,6 +3148,7 @@ type LogChatHistoriesRecapMutation struct {
 	recap_type                *int
 	addrecap_type             *int
 	model_name                *string
+	language                  *string
 	first_message_id          *int64
 	addfirst_message_id       *int64
 	last_message_id           *int64
@@ -3712,6 +3713,42 @@ func (m *LogChatHistoriesRecapMutation) ResetModelName() {
 	m.model_name = nil
 }
 
+// SetLanguage sets the "language" field.
+func (m *LogChatHistoriesRecapMutation) SetLanguage(s string) {
+	m.language = &s
+}
+
+// Language returns the value of the "language" field in the mutation.
+func (m *LogChatHistoriesRecapMutation) Language() (r string, exists bool) {
+	v := m.language
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLanguage returns the old "language" field's value of the LogChatHistoriesRecap entity.
+// If the LogChatHistoriesRecap object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LogChatHistoriesRecapMutation) OldLanguage(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLanguage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLanguage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLanguage: %w", err)
+	}
+	return oldValue.Language, nil
+}
+
+// ResetLanguage resets all changes to the "language" field.
+func (m *LogChatHistoriesRecapMutation) ResetLanguage() {
+	m.language = nil
+}
+
 // SetFirstMessageID sets the "first_message_id" field.
 func (m *LogChatHistoriesRecapMutation) SetFirstMessageID(i int64) {
 	m.first_message_id = &i
@@ -4026,7 +4063,7 @@ func (m *LogChatHistoriesRecapMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *LogChatHistoriesRecapMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 15)
 	if m.chat_id != nil {
 		fields = append(fields, logchathistoriesrecap.FieldChatID)
 	}
@@ -4053,6 +4090,9 @@ func (m *LogChatHistoriesRecapMutation) Fields() []string {
 	}
 	if m.model_name != nil {
 		fields = append(fields, logchathistoriesrecap.FieldModelName)
+	}
+	if m.language != nil {
+		fields = append(fields, logchathistoriesrecap.FieldLanguage)
 	}
 	if m.first_message_id != nil {
 		fields = append(fields, logchathistoriesrecap.FieldFirstMessageID)
@@ -4095,6 +4135,8 @@ func (m *LogChatHistoriesRecapMutation) Field(name string) (ent.Value, bool) {
 		return m.RecapType()
 	case logchathistoriesrecap.FieldModelName:
 		return m.ModelName()
+	case logchathistoriesrecap.FieldLanguage:
+		return m.Language()
 	case logchathistoriesrecap.FieldFirstMessageID:
 		return m.FirstMessageID()
 	case logchathistoriesrecap.FieldLastMessageID:
@@ -4132,6 +4174,8 @@ func (m *LogChatHistoriesRecapMutation) OldField(ctx context.Context, name strin
 		return m.OldRecapType(ctx)
 	case logchathistoriesrecap.FieldModelName:
 		return m.OldModelName(ctx)
+	case logchathistoriesrecap.FieldLanguage:
+		return m.OldLanguage(ctx)
 	case logchathistoriesrecap.FieldFirstMessageID:
 		return m.OldFirstMessageID(ctx)
 	case logchathistoriesrecap.FieldLastMessageID:
@@ -4213,6 +4257,13 @@ func (m *LogChatHistoriesRecapMutation) SetField(name string, value ent.Value) e
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetModelName(v)
+		return nil
+	case logchathistoriesrecap.FieldLanguage:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLanguage(v)
 		return nil
 	case logchathistoriesrecap.FieldFirstMessageID:
 		v, ok := value.(int64)
@@ -4459,6 +4510,9 @@ func (m *LogChatHistoriesRecapMutation) ResetField(name string) error {
 		return nil
 	case logchathistoriesrecap.FieldModelName:
 		m.ResetModelName()
+		return nil
+	case logchathistoriesrecap.FieldLanguage:
+		m.ResetLanguage()
 		return nil
 	case logchathistoriesrecap.FieldFirstMessageID:
 		m.ResetFirstMessageID()

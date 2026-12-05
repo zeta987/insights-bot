@@ -24,6 +24,7 @@ import (
 
 	"github.com/nekomeowww/insights-bot/internal/configs"
 	"github.com/nekomeowww/insights-bot/internal/datastore"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/logger"
 )
 
@@ -38,7 +39,7 @@ type Client interface {
 	SummarizeOneChatHistory(ctx context.Context, llmFriendlyChatHistory string) (*openai.ChatCompletionResponse, error)
 	SummarizeWithQuestionsAsSimplifiedChinese(ctx context.Context, title string, by string, content string) (*openai.ChatCompletionResponse, error)
 	TruncateContentBasedOnTokens(textContent string, limits int) string
-	SarcasticCondense(ctx context.Context, chatHistory string) (string, error)
+	SarcasticCondense(ctx context.Context, chatHistory string, language string) (string, error)
 	DescribeMedia(ctx context.Context, request MediaDescriptionRequest) (string, error)
 	ReviewMediaDescription(ctx context.Context, request MediaReviewRequest) (string, error)
 	GetRecapTranslationModelName() string
@@ -580,7 +581,7 @@ func (c *OpenAIClient) callCheckModelRepairOnce(
 	return normalized, usedModel, nil
 }
 
-func (c *OpenAIClient) repairCondensedOutputByCheckModel(ctx context.Context, rawOutput string) (string, string, bool, error) {
+func (c *OpenAIClient) repairCondensedOutputByCheckModel(ctx context.Context, rawOutput string, language string) (string, string, bool, error) {
 	condensedTrace := condensedExecutionTraceFromContext(ctx)
 	var checkTrace *ConditionalModelExecutionTrace
 	if condensedTrace != nil {
@@ -596,8 +597,13 @@ func (c *OpenAIClient) repairCondensedOutputByCheckModel(ctx context.Context, ra
 		return "", "", false, err
 	}
 
+	targetLanguage := i18n.PromptLanguageName(language)
+
 	sb := new(strings.Builder)
-	if err := CheckCondensedOutputUserPrompt.Execute(sb, CheckCondensedOutputInputs{RawOutput: rawOutput}); err != nil {
+	if err := CheckCondensedOutputUserPrompt.Execute(sb, CheckCondensedOutputInputs{
+		RawOutput: rawOutput,
+		Language:  targetLanguage,
+	}); err != nil {
 		if checkTrace != nil {
 			checkTrace.Generation.PrimaryFailed = true
 			checkTrace.Generation.PrimaryFailureReason = err.Error()
@@ -609,7 +615,7 @@ func (c *OpenAIClient) repairCondensedOutputByCheckModel(ctx context.Context, ra
 	messages := chatDerivedMessages(
 		CheckCondensedOutputSystemPrompt,
 		sb.String(),
-		checkCondensedOutputFinalInstruction,
+		checkCondensedOutputFinalInstructionForLanguage(targetLanguage),
 		false,
 	)
 
@@ -928,10 +934,6 @@ func (c *OpenAIClient) SummarizeChatHistories(ctx context.Context, llmFriendlyCh
 		trace.Generation.BackupModel = c.modelNameBackup
 	}
 
-	if language == "" {
-		language = c.defaultSummarizationLanguage
-	}
-
 	sb := new(strings.Builder)
 
 	err := ChatHistorySummarizationUserPrompt.Execute(
@@ -1147,7 +1149,7 @@ func (c *OpenAIClient) completeRecap(
 	return &resp, nil
 }
 
-func (c *OpenAIClient) SarcasticCondense(ctx context.Context, chatHistory string) (string, error) {
+func (c *OpenAIClient) SarcasticCondense(ctx context.Context, chatHistory string, language string) (string, error) {
 	trace := condensedExecutionTraceFromContext(ctx)
 	if trace != nil {
 		trace.Generation.PrimaryModel = c.sarcasticCondensedModelName
@@ -1160,18 +1162,21 @@ func (c *OpenAIClient) SarcasticCondense(ctx context.Context, chatHistory string
 		return "", nil
 	}
 
+	targetLanguage := i18n.PromptLanguageName(language)
+
 	var userPrompt bytes.Buffer
 	err := SarcasticCondensedUserPrompt.Execute(&userPrompt, SarcasticCondensedSummaryInputs{
 		ChatHistory: chatHistory,
+		Language:    targetLanguage,
 	})
 	if err != nil {
 		return "", err
 	}
 
 	messages := chatDerivedMessages(
-		c.recapSystemPrompt(SarcasticCondensedSystemPrompt),
+		condensedSystemPromptWithLanguage(c.recapSystemPrompt(SarcasticCondensedSystemPrompt), targetLanguage),
 		userPrompt.String(),
-		condensedFinalInstruction,
+		condensedFinalInstructionForLanguage(targetLanguage),
 		c.recapFactCheckEnabled,
 	)
 
@@ -1182,7 +1187,7 @@ func (c *OpenAIClient) SarcasticCondense(ctx context.Context, chatHistory string
 			return "", false, nil
 		}
 
-		checked, checkUsedModel, checkBackupTried, checkErr := c.repairCondensedOutputByCheckModel(ctx, rawOutput)
+		checked, checkUsedModel, checkBackupTried, checkErr := c.repairCondensedOutputByCheckModel(ctx, rawOutput, language)
 		if checkErr != nil {
 			if trace != nil {
 				trace.Check.FailureReason = checkErr.Error()

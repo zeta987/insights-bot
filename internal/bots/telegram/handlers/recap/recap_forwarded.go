@@ -84,7 +84,9 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 		return nil, tgbot.NewMessageError(c.T("commands.groups.recap.commands.recapForwarded.notEnoughMessages")).WithReply(c.Update.Message)
 	}
 
-	summarizations, recapTrace, err := h.chathistories.SummarizePrivateForwardedChatHistories(c.Update.Message.From.ID, histories)
+	language := c.Language()
+
+	summarizations, recapTrace, err := h.chathistories.SummarizePrivateForwardedChatHistories(c.Update.Message.From.ID, histories, language)
 	if err != nil {
 		return nil, tgbot.NewExceptionError(err).WithMessage(c.T("commands.groups.recap.commands.recapForwarded.failed")).WithReply(c.Update.Message)
 	}
@@ -103,7 +105,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 		_, _ = fmt.Fprintf(&sourceHistory, "%s: %s\n", actor, history.Text)
 	}
 
-	condensedSummary, condensedTrace, condensedErr := h.chathistories.GenSarcasticCondensedFromText(c.Update.Message.From.ID, sourceHistory.String())
+	condensedSummary, condensedTrace, condensedErr := h.chathistories.GenSarcasticCondensedFromText(c.Update.Message.From.ID, sourceHistory.String(), language)
 	condensedSummary = strings.TrimSpace(condensedSummary)
 	if condensedErr != nil || condensedSummary == "" {
 		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, c.T("commands.groups.recap.commands.recapForwarded.fallbackCondensed"))
@@ -114,7 +116,7 @@ func (h *CommandHandler) handleRecapForwardedCommand(c *tgbot.Context) (tgbot.Re
 		initiatorName = c.Update.Message.From.UserName
 	}
 	recapSummary := chathistories.BuildRichRecapSummary(chathistories.RichRecapSummaryConfig{
-		Locale:           chathistories.NewRecapLocale(c.I18n, c.Language()),
+		Locale:           chathistories.NewRecapLocale(c.I18n, language),
 		Title:            c.T("commands.groups.recap.commands.recapForwarded.title"),
 		InitiatorName:    initiatorName,
 		InitiatorUserID:  c.Update.Message.From.ID,

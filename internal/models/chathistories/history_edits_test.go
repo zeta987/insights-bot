@@ -19,6 +19,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent/chathistories"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai/openaimock"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
@@ -564,7 +565,7 @@ func TestSummarizeChatHistoriesReusingRecapsSkipsRecapsOfEditedMessages(t *testi
 	f.reloadHistories()
 	require.Len(t, f.histories, 14)
 
-	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories)
+	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 	assert.Equal(t, []string{untouched.ID.String()}, lo.Map(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) string {
 		return candidate.ID.String()
@@ -601,7 +602,7 @@ func TestSummarizeChatHistoriesReusingRecapsSkipsRecapsOfEditedMessages(t *testi
 func candidateIDs(t *testing.T, f *reuseTestFixture) []string {
 	t.Helper()
 
-	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories)
+	candidates, err := f.model.findReusableRecapCandidates(f.chatID, f.histories, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
 	return lo.Map(candidates, func(candidate *ent.LogChatHistoriesRecap, _ int) string { return candidate.ID.String() })
@@ -638,7 +639,7 @@ func TestRecapOfMessagesEditedWhileItIsGeneratedIsNotReused(t *testing.T) {
 		return completion("## 話題\n\n- 結論 {{tg-ref:3}}"), nil
 	}
 
-	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.window())
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.window(), i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
 	saved := f.savedRecap(logID)

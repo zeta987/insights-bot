@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	goopenai "github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/ratelimit"
@@ -150,7 +151,7 @@ func TestSummarizeChatHistoriesLetsCheckModelRemoveLeakedLines(t *testing.T) {
 	response, err := richClient.SummarizeChatHistories(
 		WithRecapExecutionTrace(context.Background(), trace),
 		"msgId:1: Zeta sent: hello",
-		"Traditional Chinese",
+		i18n.LanguageTraditionalChinese,
 	)
 
 	require.NoError(t, err)
@@ -169,7 +170,7 @@ func TestSummarizeChatHistoriesKeepsCleanRecapWhenCheckModelFindsNothing(t *test
 	fixture := &recapCleanupFixture{recap: cleanRecap, checkAnswer: `{"remove":[],"reason":""}`}
 	richClient := newRecapCleanupClient(t, fixture)
 
-	response, err := richClient.SummarizeChatHistories(context.Background(), "msgId:1: Zeta sent: hello", "Traditional Chinese")
+	response, err := richClient.SummarizeChatHistories(context.Background(), "msgId:1: Zeta sent: hello", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Equal(t, cleanRecap, response.Choices[0].Message.Content)
@@ -199,7 +200,7 @@ func TestSummarizeChatHistoriesFallsBackWhenCheckModelCannotClean(t *testing.T) 
 			}
 			richClient := newRecapCleanupClient(t, fixture)
 
-			response, err := richClient.SummarizeChatHistories(context.Background(), "msgId:1: Zeta sent: hello", "Traditional Chinese")
+			response, err := richClient.SummarizeChatHistories(context.Background(), "msgId:1: Zeta sent: hello", i18n.LanguageTraditionalChinese)
 
 			// The raw answer still fails the rule check, so the backup model is
 			// the last resort and its clean answer is delivered.

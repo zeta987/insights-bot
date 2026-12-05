@@ -17,6 +17,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent/logchathistoriesrecap"
 	"github.com/nekomeowww/insights-bot/internal/configs"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai/openaimock"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 	"github.com/nekomeowww/xo"
 )
@@ -229,6 +230,7 @@ func (f *reuseTestFixture) saveRecap(first, last int64, outputs string, edit fun
 		SetRecapOutputs(outputs).
 		SetRecapType(int(RecapTypeForGroup)).
 		SetModelName("old-model").
+		SetLanguage(i18n.DefaultUILanguage).
 		SetFirstMessageID(first).
 		SetLastMessageID(last)
 	if edit != nil {
@@ -263,7 +265,7 @@ func completion(content string) *goopenai.ChatCompletionResponse {
 func (f *reuseTestFixture) summarize() *ManualRecapResult {
 	f.t.Helper()
 
-	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, f.window())
+	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, f.window(), i18n.DefaultUILanguage)
 	require.NoError(f.t, err)
 	require.NotNil(f.t, result)
 
@@ -378,7 +380,7 @@ func TestSummarizeRecapWindowReusingRecapsSkipsRecapsCoveringDeletedMessages(t *
 		return completion("## 合併\n\n- 前段結論 {{tg-ref:2}}\n- 結論B {{tg-ref:1}}"), nil
 	}
 
-	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, window)
+	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, window, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, f.openAI.SummarizeChatHistoriesCallCount())
@@ -393,10 +395,10 @@ func TestSummarizeRecapWindowReusingRecapsSkipsRecapsCoveringDeletedMessages(t *
 	// earlier recap of the deleted message.
 	f.openAI.SarcasticCondenseReturns("概覽", nil)
 
-	_, _, err = f.model.GenRecapCondensed(f.chatID, window.Histories, result)
+	_, _, err = f.model.GenRecapCondensed(f.chatID, window.Histories, result, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
-	_, source := f.openAI.SarcasticCondenseArgsForCall(0)
+	_, source, _ := f.openAI.SarcasticCondenseArgsForCall(0)
 	assert.NotContains(t, source, "秘密")
 }
 
@@ -408,7 +410,7 @@ func TestSummarizeRecapWindowReusingRecapsSummarizesEverythingWhenEveryRecapCove
 
 	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil)
 
-	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, window)
+	result, err := f.model.SummarizeRecapWindowReusingRecaps(f.chatID, telegram.ChatTypeSuperGroup, window, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
 	assert.Zero(t, f.openAI.MergeChatHistoriesRecapsCallCount())
@@ -422,10 +424,10 @@ func TestSummarizeRecapWindowReusingRecapsSummarizesEverythingWhenEveryRecapCove
 	// The condensed summary is written from the verified window.
 	f.openAI.SarcasticCondenseReturns("概覽", nil)
 
-	_, _, err = f.model.GenRecapCondensed(f.chatID, window.Histories, result)
+	_, _, err = f.model.GenRecapCondensed(f.chatID, window.Histories, result, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
-	_, source := f.openAI.SarcasticCondenseArgsForCall(0)
+	_, source, _ := f.openAI.SarcasticCondenseArgsForCall(0)
 	assert.NotContains(t, source, "message 103")
 	assert.NotContains(t, source, "秘密")
 }
@@ -437,7 +439,7 @@ func TestRecapThatLeftOutAMessageIsNotReusedOnceTheMessageIsBack(t *testing.T) {
 	// window leaves it out and must not claim to cover it.
 	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil)
 
-	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.verifyWithout(103))
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.verifyWithout(103), i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
 	saved := f.savedRecap(logID)
@@ -562,13 +564,13 @@ func TestGenRecapCondensedUsesMergedRecapWhenReused(t *testing.T) {
 	_, _, err := f.model.GenRecapCondensed(f.chatID, f.histories, &ManualRecapResult{
 		Reuse:           &RecapReuse{ReusedRecaps: 1},
 		CondensedSource: "## 合併\n\n- 結論",
-	})
+	}, i18n.DefaultUILanguage)
 	require.NoError(t, err)
-	_, source := f.openAI.SarcasticCondenseArgsForCall(0)
+	_, source, _ := f.openAI.SarcasticCondenseArgsForCall(0)
 	assert.Equal(t, "## 合併\n\n- 結論", source)
 
-	_, _, err = f.model.GenRecapCondensed(f.chatID, f.histories, &ManualRecapResult{})
+	_, _, err = f.model.GenRecapCondensed(f.chatID, f.histories, &ManualRecapResult{}, i18n.DefaultUILanguage)
 	require.NoError(t, err)
-	_, source = f.openAI.SarcasticCondenseArgsForCall(1)
+	_, source, _ = f.openAI.SarcasticCondenseArgsForCall(1)
 	assert.Contains(t, source, "Zeta: message 101")
 }

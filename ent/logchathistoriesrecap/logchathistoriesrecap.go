@@ -30,6 +30,8 @@ const (
 	FieldRecapType = "recap_type"
 	// FieldModelName holds the string denoting the model_name field in the database.
 	FieldModelName = "model_name"
+	// FieldLanguage holds the string denoting the language field in the database.
+	FieldLanguage = "language"
 	// FieldFirstMessageID holds the string denoting the first_message_id field in the database.
 	FieldFirstMessageID = "first_message_id"
 	// FieldLastMessageID holds the string denoting the last_message_id field in the database.
@@ -56,6 +58,7 @@ var Columns = []string{
 	FieldTotalTokenUsage,
 	FieldRecapType,
 	FieldModelName,
+	FieldLanguage,
 	FieldFirstMessageID,
 	FieldLastMessageID,
 	FieldReusedRecapCount,
@@ -92,6 +95,8 @@ var (
 	DefaultRecapType int
 	// DefaultModelName holds the default value on creation for the "model_name" field.
 	DefaultModelName string
+	// DefaultLanguage holds the default value on creation for the "language" field.
+	DefaultLanguage string
 	// DefaultFirstMessageID holds the default value on creation for the "first_message_id" field.
 	DefaultFirstMessageID int64
 	// DefaultLastMessageID holds the default value on creation for the "last_message_id" field.
@@ -157,6 +162,11 @@ func ByRecapType(opts ...sql.OrderTermOption) OrderOption {
 // ByModelName orders the results by the model_name field.
 func ByModelName(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldModelName, opts...).ToFunc()
+}
+
+// ByLanguage orders the results by the language field.
+func ByLanguage(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldLanguage, opts...).ToFunc()
 }
 
 // ByFirstMessageID orders the results by the first_message_id field.

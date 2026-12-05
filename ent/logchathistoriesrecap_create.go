@@ -146,6 +146,20 @@ func (lchrc *LogChatHistoriesRecapCreate) SetNillableModelName(s *string) *LogCh
 	return lchrc
 }
 
+// SetLanguage sets the "language" field.
+func (lchrc *LogChatHistoriesRecapCreate) SetLanguage(s string) *LogChatHistoriesRecapCreate {
+	lchrc.mutation.SetLanguage(s)
+	return lchrc
+}
+
+// SetNillableLanguage sets the "language" field if the given value is not nil.
+func (lchrc *LogChatHistoriesRecapCreate) SetNillableLanguage(s *string) *LogChatHistoriesRecapCreate {
+	if s != nil {
+		lchrc.SetLanguage(*s)
+	}
+	return lchrc
+}
+
 // SetFirstMessageID sets the "first_message_id" field.
 func (lchrc *LogChatHistoriesRecapCreate) SetFirstMessageID(i int64) *LogChatHistoriesRecapCreate {
 	lchrc.mutation.SetFirstMessageID(i)
@@ -301,6 +315,10 @@ func (lchrc *LogChatHistoriesRecapCreate) defaults() {
 		v := logchathistoriesrecap.DefaultModelName
 		lchrc.mutation.SetModelName(v)
 	}
+	if _, ok := lchrc.mutation.Language(); !ok {
+		v := logchathistoriesrecap.DefaultLanguage
+		lchrc.mutation.SetLanguage(v)
+	}
 	if _, ok := lchrc.mutation.FirstMessageID(); !ok {
 		v := logchathistoriesrecap.DefaultFirstMessageID
 		lchrc.mutation.SetFirstMessageID(v)
@@ -355,6 +373,9 @@ func (lchrc *LogChatHistoriesRecapCreate) check() error {
 	}
 	if _, ok := lchrc.mutation.ModelName(); !ok {
 		return &ValidationError{Name: "model_name", err: errors.New(`ent: missing required field "LogChatHistoriesRecap.model_name"`)}
+	}
+	if _, ok := lchrc.mutation.Language(); !ok {
+		return &ValidationError{Name: "language", err: errors.New(`ent: missing required field "LogChatHistoriesRecap.language"`)}
 	}
 	if _, ok := lchrc.mutation.FirstMessageID(); !ok {
 		return &ValidationError{Name: "first_message_id", err: errors.New(`ent: missing required field "LogChatHistoriesRecap.first_message_id"`)}
@@ -442,6 +463,10 @@ func (lchrc *LogChatHistoriesRecapCreate) createSpec() (*LogChatHistoriesRecap, 
 	if value, ok := lchrc.mutation.ModelName(); ok {
 		_spec.SetField(logchathistoriesrecap.FieldModelName, field.TypeString, value)
 		_node.ModelName = value
+	}
+	if value, ok := lchrc.mutation.Language(); ok {
+		_spec.SetField(logchathistoriesrecap.FieldLanguage, field.TypeString, value)
+		_node.Language = value
 	}
 	if value, ok := lchrc.mutation.FirstMessageID(); ok {
 		_spec.SetField(logchathistoriesrecap.FieldFirstMessageID, field.TypeInt64, value)

@@ -291,7 +291,9 @@ func (m *Model) FindPrivateForwardedChatHistories(userID int64) ([]telegramPriva
 	return telegramPrivateForwardedReplayChatHistories, nil
 }
 
-func (m *Model) SummarizePrivateForwardedChatHistories(userID int64, histories []telegramPrivateForwardedReplayChatHistory) ([]string, *openai.RecapExecutionTrace, error) {
+func (m *Model) SummarizePrivateForwardedChatHistories(userID int64, histories []telegramPrivateForwardedReplayChatHistory, language string) ([]string, *openai.RecapExecutionTrace, error) {
+	canonicalLanguage := canonicalRecapLanguage(language)
+
 	historiesLLMFriendly := make([]string, 0, len(histories))
 	for _, message := range histories {
 		historiesLLMFriendly = append(historiesLLMFriendly, fmt.Sprintf(
@@ -304,7 +306,7 @@ func (m *Model) SummarizePrivateForwardedChatHistories(userID int64, histories [
 
 	chatHistories := strings.Join(historiesLLMFriendly, "\n")
 
-	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(userID, chatHistories)
+	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(userID, chatHistories, canonicalLanguage)
 	if err != nil {
 		return make([]string, 0), recapTrace, err
 	}
@@ -326,6 +328,7 @@ func (m *Model) SummarizePrivateForwardedChatHistories(userID int64, histories [
 		SetTotalTokenUsage(statusUsage.TotalTokens).
 		SetFromPlatform(int(FromPlatformTelegram)).
 		SetRecapType(int(RecapTypeForPrivateForwarded)).
+		SetLanguage(canonicalLanguage).
 		Exec(context.Background())
 	if err != nil {
 		return make([]string, 0), recapTrace, err

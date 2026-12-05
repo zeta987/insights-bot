@@ -35,6 +35,8 @@ type LogChatHistoriesRecap struct {
 	RecapType int `json:"recap_type,omitempty"`
 	// ModelName holds the value of the "model_name" field.
 	ModelName string `json:"model_name,omitempty"`
+	// Language holds the value of the "language" field.
+	Language string `json:"language,omitempty"`
 	// FirstMessageID holds the value of the "first_message_id" field.
 	FirstMessageID int64 `json:"first_message_id,omitempty"`
 	// LastMessageID holds the value of the "last_message_id" field.
@@ -55,7 +57,7 @@ func (*LogChatHistoriesRecap) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case logchathistoriesrecap.FieldChatID, logchathistoriesrecap.FieldFromPlatform, logchathistoriesrecap.FieldPromptTokenUsage, logchathistoriesrecap.FieldCompletionTokenUsage, logchathistoriesrecap.FieldTotalTokenUsage, logchathistoriesrecap.FieldRecapType, logchathistoriesrecap.FieldFirstMessageID, logchathistoriesrecap.FieldLastMessageID, logchathistoriesrecap.FieldReusedRecapCount, logchathistoriesrecap.FieldCreatedAt, logchathistoriesrecap.FieldUpdatedAt:
 			values[i] = new(sql.NullInt64)
-		case logchathistoriesrecap.FieldRecapInputs, logchathistoriesrecap.FieldRecapOutputs, logchathistoriesrecap.FieldModelName:
+		case logchathistoriesrecap.FieldRecapInputs, logchathistoriesrecap.FieldRecapOutputs, logchathistoriesrecap.FieldModelName, logchathistoriesrecap.FieldLanguage:
 			values[i] = new(sql.NullString)
 		case logchathistoriesrecap.FieldID:
 			values[i] = new(uuid.UUID)
@@ -133,6 +135,12 @@ func (lchr *LogChatHistoriesRecap) assignValues(columns []string, values []any) 
 				return fmt.Errorf("unexpected type %T for field model_name", values[i])
 			} else if value.Valid {
 				lchr.ModelName = value.String
+			}
+		case logchathistoriesrecap.FieldLanguage:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field language", values[i])
+			} else if value.Valid {
+				lchr.Language = value.String
 			}
 		case logchathistoriesrecap.FieldFirstMessageID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -226,6 +234,9 @@ func (lchr *LogChatHistoriesRecap) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("model_name=")
 	builder.WriteString(lchr.ModelName)
+	builder.WriteString(", ")
+	builder.WriteString("language=")
+	builder.WriteString(lchr.Language)
 	builder.WriteString(", ")
 	builder.WriteString("first_message_id=")
 	builder.WriteString(fmt.Sprintf("%v", lchr.FirstMessageID))

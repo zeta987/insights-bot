@@ -15,7 +15,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 )
 
-func (m *Model) summarizeChatHistoriesSlice(chatID int64, content string) (string, goopenai.Usage, *openai.RecapExecutionTrace, error) {
+func (m *Model) summarizeChatHistoriesSlice(chatID int64, content string, language string) (string, goopenai.Usage, *openai.RecapExecutionTrace, error) {
 	if strings.TrimSpace(content) == "" {
 		return "", goopenai.Usage{}, &openai.RecapExecutionTrace{}, nil
 	}
@@ -25,11 +25,11 @@ func (m *Model) summarizeChatHistoriesSlice(chatID int64, content string) (strin
 		zap.String("model_name", m.openAI.GetModelName()),
 	)
 
-	language := m.config.OpenAI.ChatHistoriesSummarizationLanguage
+	canonicalLanguage := canonicalRecapLanguage(language)
 	recapTrace := &openai.RecapExecutionTrace{}
 	recapCtx := openai.WithRecapExecutionTrace(context.Background(), recapTrace)
 
-	response, err := m.openAI.SummarizeChatHistories(recapCtx, content, language)
+	response, err := m.openAI.SummarizeChatHistories(recapCtx, content, canonicalLanguage)
 	if err != nil {
 		return "", goopenai.Usage{}, recapTrace, err
 	}
@@ -86,7 +86,7 @@ func mergeRecapExecutionTrace(dst, src *openai.RecapExecutionTrace) {
 	mergeGenerationModelExecutionTrace(&dst.Generation, src.Generation)
 }
 
-func (m *Model) summarizeChatHistories(chatID int64, llmFriendlyChatHistories string) ([]string, goopenai.Usage, *openai.RecapExecutionTrace, error) {
+func (m *Model) summarizeChatHistories(chatID int64, llmFriendlyChatHistories string, language string) ([]string, goopenai.Usage, *openai.RecapExecutionTrace, error) {
 	tokenLimit := m.config.OpenAI.TokenLimit - m.config.OpenAI.ChatHistoriesRecapTokenLimit
 	chatHistoriesSlices := m.openAI.SplitContentBasedByTokenLimitations(llmFriendlyChatHistories, int(tokenLimit))
 	summaries := make([]string, 0, len(chatHistoriesSlices))
@@ -99,7 +99,7 @@ func (m *Model) summarizeChatHistories(chatID int64, llmFriendlyChatHistories st
 		var successfulTrace *openai.RecapExecutionTrace
 
 		_, _, err := lo.AttemptWithDelay(5, time.Second, func(tried int, delay time.Duration) error {
-			generated, usage, recapTrace, summarizeErr := m.summarizeChatHistoriesSlice(chatID, content)
+			generated, usage, recapTrace, summarizeErr := m.summarizeChatHistoriesSlice(chatID, content, language)
 			lastTrace = recapTrace
 			totalUsage.CompletionTokens += usage.CompletionTokens
 			totalUsage.PromptTokens += usage.PromptTokens
@@ -137,8 +137,9 @@ func (m *Model) summarizeChatHistories(chatID int64, llmFriendlyChatHistories st
 	return summaries, totalUsage, aggregatedTrace, nil
 }
 
-// GenSarcasticCondensed generates the first-stage condensed recap text.
-func (m *Model) GenSarcasticCondensed(chatID int64, histories []*ent.ChatHistories) (string, *openai.CondensedExecutionTrace, error) {
+// GenSarcasticCondensed generates the first-stage condensed recap text in
+// language (canonical code, defaulting to "en").
+func (m *Model) GenSarcasticCondensed(chatID int64, histories []*ent.ChatHistories, language string) (string, *openai.CondensedExecutionTrace, error) {
 	if len(histories) == 0 {
 		return "", &openai.CondensedExecutionTrace{}, fmt.Errorf("no chat histories")
 	}
@@ -161,19 +162,20 @@ func (m *Model) GenSarcasticCondensed(chatID int64, histories []*ent.ChatHistori
 		builder.WriteString(fmt.Sprintf("[%d] %s: %s\n", i+1, userName, messageText))
 	}
 
-	return m.GenSarcasticCondensedFromText(chatID, builder.String())
+	return m.GenSarcasticCondensedFromText(chatID, builder.String(), language)
 }
 
 // GenSarcasticCondensedFromText runs the independent condensed-summary stage
-// for recap sources that are not stored as Ent chat histories.
-func (m *Model) GenSarcasticCondensedFromText(chatID int64, chatHistory string) (string, *openai.CondensedExecutionTrace, error) {
+// for recap sources that are not stored as Ent chat histories, in language
+// (canonical code, defaulting to "en").
+func (m *Model) GenSarcasticCondensedFromText(chatID int64, chatHistory string, language string) (string, *openai.CondensedExecutionTrace, error) {
 	if strings.TrimSpace(chatHistory) == "" {
 		return "", &openai.CondensedExecutionTrace{}, fmt.Errorf("no chat history text")
 	}
 
 	condensedTrace := &openai.CondensedExecutionTrace{}
 	condensedCtx := openai.WithCondensedExecutionTrace(context.Background(), condensedTrace)
-	result, err := m.openAI.SarcasticCondense(condensedCtx, chatHistory)
+	result, err := m.openAI.SarcasticCondense(condensedCtx, chatHistory, canonicalRecapLanguage(language))
 	if err != nil {
 		m.logger.Error("failed to generate sarcastic condensed summary",
 			zap.Int64("chat_id", chatID),

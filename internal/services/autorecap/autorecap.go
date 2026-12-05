@@ -263,13 +263,13 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 
 	chatTitle := histories[len(histories)-1].ChatTitle
 
-	// The group and its private subscribers all read the recap in the
-	// group's UI language; the model-written summaries keep the configured
-	// summarization language.
-	locale := chathistories.NewRecapLocale(m.i18n, m.tgchats.ResolveUILanguage(chatID))
+	// The group and its private subscribers read both the UI labels and the
+	// model-written summaries in the group's configured language.
+	groupLanguage := m.tgchats.ResolveUILanguage(chatID)
+	locale := chathistories.NewRecapLocale(m.i18n, groupLanguage)
 
 	// 生成摘要
-	_, summarizations, recapTrace, err := m.chathistories.SummarizeRecapWindow(chatID, chatType, window)
+	_, summarizations, recapTrace, err := m.chathistories.SummarizeRecapWindow(chatID, chatType, window, groupLanguage)
 	if err != nil {
 		m.logger.Error(fmt.Sprintf("failed to summarize last %d hour chat histories", hours),
 			zap.Int64("chat_id", chatID),
@@ -292,7 +292,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	}
 
 	// 生成濃縮總結
-	condensedSummary, condensedTrace, err := m.chathistories.GenSarcasticCondensed(chatID, histories)
+	condensedSummary, condensedTrace, err := m.chathistories.GenSarcasticCondensed(chatID, histories, groupLanguage)
 	condensedSummary = strings.TrimSpace(condensedSummary)
 	if err != nil || condensedSummary == "" {
 		m.logger.Warn("failed to generate sarcastic condensed summary, using fallback",

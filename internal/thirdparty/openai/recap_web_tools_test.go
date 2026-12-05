@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nekomeowww/insights-bot/internal/configs"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	goopenai "github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/require"
 )
@@ -144,14 +145,14 @@ func TestRecapRequestsLetOnlyTheBotSwitchOnWebTools(t *testing.T) {
 
 			history := "msgId:1: Zeta sent: " + chatWithEveryTrigger
 
-			_, err = recapClient.SummarizeChatHistories(ctx, history, "Traditional Chinese")
+			_, err = recapClient.SummarizeChatHistories(ctx, history, i18n.LanguageTraditionalChinese)
 			require.NoError(t, err)
 			_, err = recapClient.MergeChatHistoriesRecaps(ctx, []string{
 				"## A\n\n- " + chatWithEveryTrigger + " {{tg-ref:1}}",
 				"## B\n\n- " + chatWithEveryTrigger + " {{tg-ref:1}}",
-			}, "Traditional Chinese")
+			}, i18n.LanguageTraditionalChinese)
 			require.NoError(t, err)
-			_, err = recapClient.SarcasticCondense(ctx, history)
+			_, err = recapClient.SarcasticCondense(ctx, history, i18n.LanguageTraditionalChinese)
 			require.NoError(t, err)
 
 			mutex.Lock()

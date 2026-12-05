@@ -18,6 +18,7 @@ import (
 	"github.com/nekomeowww/insights-bot/internal/configs"
 	"github.com/nekomeowww/insights-bot/internal/datastore"
 	"github.com/nekomeowww/insights-bot/internal/lib"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/tutils"
 	goopenai "github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/require"
@@ -210,7 +211,7 @@ func TestChatHistorySummarizationPromptRequestsRichMarkdown(t *testing.T) {
 	var userPrompt strings.Builder
 	err := ChatHistorySummarizationUserPrompt.Execute(&userPrompt, NewChatHistorySummarizationPromptInputs(
 		"msgId:1: Zeta sent: hello",
-		"Traditional Chinese",
+		i18n.LanguageTraditionalChinese,
 	))
 	require.NoError(t, err)
 
@@ -218,7 +219,7 @@ func TestChatHistorySummarizationPromptRequestsRichMarkdown(t *testing.T) {
 	require.Contains(t, ChatHistorySummarizationSystemPrompt, "{{tg-ref:1,2}}")
 	require.Contains(t, ChatHistorySummarizationSystemPrompt, "Do not output JSON")
 	require.NotContains(t, ChatHistorySummarizationSystemPrompt, "JSON Schema")
-	require.Contains(t, userPrompt.String(), "Traditional Chinese")
+	require.Contains(t, userPrompt.String(), "Traditional Chinese (Taiwan)")
 	require.Contains(t, userPrompt.String(), "msgId:1")
 }
 
@@ -257,9 +258,9 @@ func TestRecapGenerationSendsCurrentYearAndWebSearchTrigger(t *testing.T) {
 	history := "msgId:1: Zeta sent: 昨天完成部署。"
 	location := time.FixedZone("UTC+8", 8*60*60)
 	startedYear := time.Now().In(location).Year()
-	_, err = recapClient.SummarizeChatHistories(ctx, history, "Traditional Chinese")
+	_, err = recapClient.SummarizeChatHistories(ctx, history, i18n.LanguageTraditionalChinese)
 	require.NoError(t, err)
-	_, err = recapClient.SarcasticCondense(ctx, history)
+	_, err = recapClient.SarcasticCondense(ctx, history, i18n.LanguageTraditionalChinese)
 	require.NoError(t, err)
 	finishedYear := time.Now().In(location).Year()
 
@@ -320,7 +321,7 @@ func TestSummarizeChatHistoriesReturnsRawRichMarkdown(t *testing.T) {
 	response, err := richClient.SummarizeChatHistories(
 		WithRecapExecutionTrace(context.Background(), trace),
 		"msgId:1: Zeta sent: hello",
-		"Traditional Chinese",
+		i18n.LanguageTraditionalChinese,
 	)
 	require.NoError(t, err)
 	require.Len(t, response.Choices, 1)
@@ -370,7 +371,7 @@ func TestSummarizeChatHistoriesRecordsResolvedBackupModel(t *testing.T) {
 	response, err := richClient.SummarizeChatHistories(
 		WithRecapExecutionTrace(context.Background(), trace),
 		"msgId:1: Zeta sent: hello",
-		"Traditional Chinese",
+		i18n.LanguageTraditionalChinese,
 	)
 
 	require.NoError(t, err)
@@ -415,7 +416,7 @@ func TestSarcasticCondenseRecordsConfiguredCheckModelWithoutCallingIt(t *testing
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Contains(t, result, "正常濃縮摘要")
@@ -464,7 +465,7 @@ func TestSarcasticCondenseRecordsSuccessfulCheckRepair(t *testing.T) {
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Contains(t, result, "修復後摘要")
@@ -512,7 +513,7 @@ func TestSarcasticCondenseRecordsResolvedBackupModel(t *testing.T) {
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Contains(t, result, "備援摘要")
@@ -542,7 +543,7 @@ func TestSarcasticCondenseDoesNotRecordStructurallyInvalidPrimaryAsUsed(t *testi
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.Error(t, err)
 	require.Empty(t, result)
@@ -605,7 +606,7 @@ func TestSarcasticCondenseRepairsInvalidPrimaryWithoutCallingBackup(t *testing.T
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Equal(t, "**修復後摘要**：Check 拿掉了外層的程式碼區塊。", result)
@@ -647,7 +648,7 @@ func TestSarcasticCondenseFailsInvalidPrimaryWithoutCheckModelOrBackup(t *testin
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.ErrorContains(t, err, "code fence")
 	require.Empty(t, result)
@@ -704,7 +705,7 @@ func TestSarcasticCondenseCheckRepairsBackupAnswerWithoutTryingNextBackup(t *tes
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Equal(t, "**修復後摘要**：Check 把備援內容縫成一句話。", result)
@@ -770,7 +771,7 @@ func TestSarcasticCondenseUsesCheckBackupWhenPrimaryCheckOutputIsInvalid(t *test
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Contains(t, result, "修復後摘要")
@@ -825,7 +826,7 @@ func TestSarcasticCondenseForcedCheckFailureSwitchesToCheckBackup(t *testing.T) 
 	}
 	trace := &CondensedExecutionTrace{}
 
-	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試")
+	result, err := richClient.SarcasticCondense(WithCondensedExecutionTrace(context.Background(), trace), "TestUser: 測試", i18n.LanguageTraditionalChinese)
 
 	require.NoError(t, err)
 	require.Contains(t, result, "強制切換後摘要")

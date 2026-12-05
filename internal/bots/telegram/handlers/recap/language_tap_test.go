@@ -201,7 +201,7 @@ func TestLanguageTapUnchangedWithStalePanelRerenders(t *testing.T) {
 	assert.Zero(t, store.calls)
 
 	require.NotNil(t, outcome.edit)
-	assert.Equal(t, "請選擇 Bot 在本群組使用的按鈕與訊息語言。由模型撰寫的回顧內容會繼續使用已設定的摘要語言。", outcome.edit.text)
+	assert.Equal(t, "請選擇本群組的語言。這項設定會同時控制 Bot 的按鈕與訊息介面，以及產生的聊天回顧語言。", outcome.edit.text)
 	assert.Equal(t, [][]string{
 		{"🌐 Language / 語言 / 语言"},
 		{"English", "🔘 繁體中文", "简体中文"},
@@ -238,7 +238,7 @@ func TestLanguageTapChangedStoresAndRendersStandalonePanelInNewLanguage(t *testi
 	assert.False(t, outcome.alert)
 	assert.Equal(t, "已切换为 简体中文", outcome.answer)
 	require.NotNil(t, outcome.edit)
-	assert.Equal(t, "请选择 Bot 在本群组中使用的按钮与消息语言。由模型撰写的回顾内容会继续使用已配置的总结语言。\n\nBot 语言已切换为 简体中文。", outcome.edit.text)
+	assert.Equal(t, "请选择本群组的语言。此设置会同时控制 Bot 的按钮与消息界面，以及生成的聊天回顾语言。\n\nBot 语言已切换为 简体中文。", outcome.edit.text)
 	assert.Equal(t, [][]string{
 		{"🌐 Language / 語言 / 语言"},
 		{"English", "繁體中文", "🔘 简体中文"},

@@ -50,6 +50,25 @@ func UILanguageNativeName(code string) string {
 	return code
 }
 
+// promptLanguageNames maps canonical language codes to explicit language
+// names for LLM prompts.
+var promptLanguageNames = map[string]string{
+	LanguageEnglish:            "English",
+	LanguageTraditionalChinese: "Traditional Chinese (Taiwan)",
+	LanguageSimplifiedChinese:  "Simplified Chinese",
+}
+
+// PromptLanguageName returns the explicit language name used in LLM prompts
+// for a canonical language code ("en", "zh-TW", "zh-CN"). Empty or unsupported
+// codes fall back to the default language ("English").
+func PromptLanguageName(code string) string {
+	if name, ok := promptLanguageNames[code]; ok {
+		return name
+	}
+
+	return promptLanguageNames[DefaultUILanguage]
+}
+
 // IsSupportedUILanguage reports whether code is exactly one of the
 // canonical UI language codes. The comparison is case-sensitive so that
 // only values written by this package are accepted.

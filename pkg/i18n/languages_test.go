@@ -68,3 +68,29 @@ func TestUILanguageNativeName(t *testing.T) {
 		assert.NotEqual(t, lang, UILanguageNativeName(lang), "%s has no native name", lang)
 	}
 }
+
+func TestPromptLanguageName(t *testing.T) {
+	tests := []struct {
+		code string
+		want string
+	}{
+		{code: LanguageEnglish, want: "English"},
+		{code: LanguageTraditionalChinese, want: "Traditional Chinese (Taiwan)"},
+		{code: LanguageSimplifiedChinese, want: "Simplified Chinese"},
+		{code: "", want: "English"},
+		{code: "fr", want: "English"},
+		{code: "zh-tw", want: "English"},
+		{code: "zh-hans", want: "English"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			assert.Equal(t, tt.want, PromptLanguageName(tt.code))
+		})
+	}
+
+	for _, lang := range SupportedUILanguages() {
+		assert.NotEmpty(t, PromptLanguageName(lang), "%s has no prompt language name", lang)
+		assert.NotEqual(t, lang, PromptLanguageName(lang), "%s prompt language name should be explicit", lang)
+	}
+}

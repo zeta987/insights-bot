@@ -4,10 +4,11 @@ import (
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
 )
 
-// RecapLocale selects the UI language of the text the application writes
-// around a recap: the heading, metadata, notices, fold labels, model
-// information and buttons. The recap body written by the model follows
-// CHAT_HISTORIES_SUMMARIZATION_LANGUAGE instead and is not affected.
+// RecapLocale selects the language of the text the application writes around
+// a recap: the heading, metadata, notices, fold labels, model information and
+// buttons. Callers pass the same resolved canonical language code to recap
+// generation so both the surrounding UI and the model-written recap follow the
+// group's configured language (or the private sender's language).
 //
 // Callers resolve the language themselves (a group's setting from
 // tgchats.ResolveUILanguage, or a private sender's language), so this
@@ -17,6 +18,16 @@ type RecapLocale struct {
 	// Language is a canonical UI language code, see
 	// i18n.SupportedUILanguages.
 	Language string
+}
+
+// canonicalRecapLanguage normalizes a recap language to a canonical supported
+// code ("en", "zh-TW", "zh-CN"), defaulting to i18n.DefaultUILanguage ("en").
+func canonicalRecapLanguage(language string) string {
+	if i18n.IsSupportedUILanguage(language) {
+		return language
+	}
+
+	return i18n.DefaultUILanguage
 }
 
 // NewRecapLocale returns the locale for language.

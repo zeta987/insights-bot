@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	goopenai "github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/ratelimit"
@@ -115,7 +116,7 @@ func TestSummarizeChatHistoriesSwitchesToBackupWhenPrimaryLeaksWorkingNotes(t *t
 	response, err := richClient.SummarizeChatHistories(
 		WithRecapExecutionTrace(context.Background(), trace),
 		"msgId:1: Zeta sent: hello",
-		"Traditional Chinese",
+		i18n.LanguageTraditionalChinese,
 	)
 
 	require.NoError(t, err)
@@ -149,7 +150,7 @@ func TestSummarizeChatHistoriesFailsWhenEveryModelLeaksWorkingNotes(t *testing.T
 		limiter:                      ratelimit.New(1000),
 	}
 
-	response, err := richClient.SummarizeChatHistories(context.Background(), "msgId:1: Zeta sent: hello", "Traditional Chinese")
+	response, err := richClient.SummarizeChatHistories(context.Background(), "msgId:1: Zeta sent: hello", i18n.LanguageTraditionalChinese)
 
 	require.ErrorContains(t, err, "backup model returned recap content with code-like working notes")
 	require.Nil(t, response)

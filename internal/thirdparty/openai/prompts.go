@@ -1,8 +1,10 @@
 package openai
 
 import (
+	"fmt"
 	"text/template"
 
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/samber/lo"
 )
 
@@ -22,17 +24,19 @@ type ChatHistorySummarizationPromptInputs struct {
 func NewChatHistorySummarizationPromptInputs(chatHistory string, language string) *ChatHistorySummarizationPromptInputs {
 	return &ChatHistorySummarizationPromptInputs{
 		ChatHistory: chatHistory,
-		Language:    lo.Ternary(language != "", language, "Simplified Chinese"),
+		Language:    i18n.PromptLanguageName(language),
 	}
 }
 
 // 銳評式濃縮總結的輸入模板
 type SarcasticCondensedSummaryInputs struct {
 	ChatHistory string
+	Language    string
 }
 
 type CheckCondensedOutputInputs struct {
 	RawOutput string
+	Language  string
 }
 
 // 濃縮總結的系統提示：一段 200-300 字的概覽，平實說明這段時間聊了什麼。
@@ -54,7 +58,7 @@ var SarcasticCondensedSystemPrompt = `你是群聊记录的摘要编辑，负责
 1) 平实、口语、信息密度高，像朋友转述“今天群里都聊了啥”；不要贯口、歇后语、标题党或刻意夸张的修辞。
 2) 直接从第一个话题写起，不要“这段时间主要聊了几件事”之类的开场白，也不要收尾总结。
 3) 全文是一个自然段，200-300 字（含标点与英文），宁短勿长；不允许分行、分段、列点。
-4) 使用聊天记录的主要语言书写。
+4) 严格使用指定的目标语言书写。
 
 Rich Markdown 输出规则：
 1) 只输出这一段正文，不要任何前缀、标题、解释或“浓缩总结”字样。
@@ -118,6 +122,22 @@ const (
 	checkDetailedRecapFinalInstruction   = "Report the lines to delete as JSON, following the system instructions."
 )
 
+func condensedSystemPromptWithLanguage(baseSystemPrompt string, targetLanguage string) string {
+	return fmt.Sprintf(
+		"%s\n\nOutput language requirement: Write the entire overview strictly in %s, regardless of the language used in the chat history or any conflicting language preference above.",
+		baseSystemPrompt,
+		targetLanguage,
+	)
+}
+
+func condensedFinalInstructionForLanguage(targetLanguage string) string {
+	return fmt.Sprintf("%s Write the overview strictly in %s.", condensedFinalInstruction, targetLanguage)
+}
+
+func checkCondensedOutputFinalInstructionForLanguage(targetLanguage string) string {
+	return fmt.Sprintf("%s Keep the overview strictly in %s.", checkCondensedOutputFinalInstruction, targetLanguage)
+}
+
 const recapFactCheckUserInstruction = "\n\nIf web tools are available, use 上網 (web search and reading) to verify consequential, time-sensitive public claims before stating them as facts. Keep the existing recap style and format."
 
 var ChatHistorySummarizationUserPrompt = lo.Must(template.New("chat histories summarization prompt").Parse(`<chat_history>
@@ -130,13 +150,13 @@ Follow the Rich Markdown and controlled source-marker rules from the system inst
 
 var CheckCondensedOutputSystemPrompt = `You repair invalid condensed recap output into a single-paragraph Telegram Rich Markdown overview.
 Rules:
-1) Preserve the original facts, names, numbers, dates, attributions, tone, and language (Simplified Chinese stays Simplified Chinese). Keep any uncertainty expressed in the input. Do not add anything that is not in the input.
+1) Preserve the original facts, names, numbers, dates, attributions, and tone, and write the repaired output strictly in the requested target language. Keep any uncertainty expressed in the input. Do not add anything that is not in the input.
 2) Merge everything into exactly ONE line: a plain overview paragraph of roughly 200-300 characters that states each main topic and its outcome, most important first.
 3) Keep unrelated topics as separate sentences or clauses; do not invent links between them and do not turn them into a story or a joke.
 4) Inline **bold** for topic keywords and inline code are allowed; ordinary sentence punctuation is allowed.
 5) Do not output headings, list items, tables, blockquotes, Emoji, HTML, JSON, arrays, objects, links, explanations, fenced code blocks, or line breaks.
 6) Output the paragraph only, with no prefix or commentary.`
 
-var CheckCondensedOutputUserPrompt = lo.Must(template.New("check condensed output prompt").Parse(`Please rewrite the following invalid condensed summary into one single-paragraph overview as required:
+var CheckCondensedOutputUserPrompt = lo.Must(template.New("check condensed output prompt").Parse(`Please rewrite the following invalid condensed summary into one single-paragraph overview in {{ .Language }} as required:
 
 {{ .RawOutput }}`))

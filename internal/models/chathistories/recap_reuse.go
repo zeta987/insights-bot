@@ -70,18 +70,20 @@ type reusableRecap struct {
 	end   int
 }
 
-// SummarizeRecapWindowReusingRecaps summarizes the messages of a manual recap.
-// When earlier recaps of the same chat cover part of the window, only the
+// SummarizeRecapWindowReusingRecaps summarizes the messages of a manual recap
+// in language (canonical code, defaulting to "en"). When earlier recaps of the
+// same chat written in the same language cover part of the window, only the
 // other messages are summarized and the results are merged. An earlier recap
 // whose message range contains a message the window left out as deleted is
 // never reused. When there is nothing to reuse, reuse is turned off, or
 // merging fails, every message is summarized as SummarizeRecapWindow does.
 // Either way the recap is stamped with the time the window was read.
-func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegram.ChatType, window RecapWindow) (*ManualRecapResult, error) {
+func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegram.ChatType, window RecapWindow, language string) (*ManualRecapResult, error) {
 	histories, snapshotAt := window.Histories, window.SnapshotAt
+	canonicalLanguage := canonicalRecapLanguage(language)
 
 	if m.config != nil && m.config.OpenAI.ChatHistoriesRecapReuseEnabled && len(histories) > 0 {
-		result, err := m.summarizeReusingRecaps(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs)
+		result, err := m.summarizeReusingRecaps(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs, canonicalLanguage)
 		if err != nil {
 			m.logger.Warn("♻️ failed to reuse earlier recaps, summarizing every message",
 				zap.Int64("chat_id", chatID),
@@ -92,7 +94,7 @@ func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegra
 		}
 	}
 
-	logID, summaries, trace, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs)
+	logID, summaries, trace, err := m.summarizeChatHistoriesAt(snapshotAt, chatID, chatType, histories, window.DroppedMessageIDs, canonicalLanguage)
 	if err != nil {
 		return nil, err
 	}
@@ -100,22 +102,23 @@ func (m *Model) SummarizeRecapWindowReusingRecaps(chatID int64, chatType telegra
 	return &ManualRecapResult{LogID: logID, Summaries: summaries, Trace: trace}, nil
 }
 
-// GenRecapCondensed generates the condensed summary of a recap. A recap that
-// reused earlier recaps is condensed from its merged detailed text, so the
-// condensed and detailed summaries tell the same story.
-func (m *Model) GenRecapCondensed(chatID int64, histories []*ent.ChatHistories, result *ManualRecapResult) (string, *openai.CondensedExecutionTrace, error) {
+// GenRecapCondensed generates the condensed summary of a recap in language
+// (canonical code, defaulting to "en"). A recap that reused earlier recaps is
+// condensed from its merged detailed text, so the condensed and detailed
+// summaries tell the same story.
+func (m *Model) GenRecapCondensed(chatID int64, histories []*ent.ChatHistories, result *ManualRecapResult, language string) (string, *openai.CondensedExecutionTrace, error) {
 	if result != nil && result.Reuse != nil && strings.TrimSpace(result.CondensedSource) != "" {
-		return m.GenSarcasticCondensedFromText(chatID, result.CondensedSource)
+		return m.GenSarcasticCondensedFromText(chatID, result.CondensedSource, language)
 	}
 
-	return m.GenSarcasticCondensed(chatID, histories)
+	return m.GenSarcasticCondensed(chatID, histories, language)
 }
 
 // summarizeReusingRecaps returns nil without an error when no earlier recap
 // can be reused. dropped are the sorted message IDs the window left out as
 // deleted; see RecapWindow.DroppedMessageIDs.
-func (m *Model) summarizeReusingRecaps(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64) (*ManualRecapResult, error) {
-	candidates, err := m.findReusableRecapCandidates(chatID, histories)
+func (m *Model) summarizeReusingRecaps(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64, language string) (*ManualRecapResult, error) {
+	candidates, err := m.findReusableRecapCandidates(chatID, histories, language)
 	if err != nil {
 		return nil, fmt.Errorf("find earlier recaps: %w", err)
 	}
@@ -145,18 +148,20 @@ func (m *Model) summarizeReusingRecaps(snapshotAt int64, chatID int64, chatType 
 		zap.Int("uncovered_messages", len(uncovered)),
 	)
 
-	return m.mergeReusedRecaps(snapshotAt, chatID, chatType, histories, chosen, uncovered, reuse)
+	return m.mergeReusedRecaps(snapshotAt, chatID, chatType, histories, chosen, uncovered, reuse, language)
 }
 
-func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatHistories) ([]*ent.LogChatHistoriesRecap, error) {
+func (m *Model) findReusableRecapCandidates(chatID int64, histories []*ent.ChatHistories, language string) ([]*ent.LogChatHistoriesRecap, error) {
 	firstMessageID, lastMessageID := messageIDRange(histories)
 	windowStart := lo.MinBy(histories, func(a, b *ent.ChatHistories) bool { return a.ChattedAt < b.ChattedAt }).ChattedAt
+	canonicalLanguage := canonicalRecapLanguage(language)
 
 	return m.ent.LogChatHistoriesRecap.
 		Query().
 		Where(
 			logchathistoriesrecap.ChatID(chatID),
 			logchathistoriesrecap.RecapType(int(RecapTypeForGroup)),
+			logchathistoriesrecap.Language(canonicalLanguage),
 			logchathistoriesrecap.ReusedRecapCount(0),
 			logchathistoriesrecap.FirstMessageIDGT(0),
 			logchathistoriesrecap.FirstMessageIDGTE(firstMessageID),
@@ -399,7 +404,9 @@ func (m *Model) mergeReusedRecaps(
 	chosen []reusableRecap,
 	uncovered []*ent.ChatHistories,
 	reuse *RecapReuse,
+	language string,
 ) (*ManualRecapResult, error) {
+	canonicalLanguage := canonicalRecapLanguage(language)
 	space := newRecapMarkerSpace()
 	parts := make([]string, 0, len(chosen)+1)
 	partStarts := make([]int64, 0, len(chosen)+1)
@@ -419,7 +426,7 @@ func (m *Model) mergeReusedRecaps(
 	var usage goopenai.Usage
 
 	if len(uncovered) > 0 {
-		partial, partialUsage, partialTrace, err := m.summarizeChatHistories(chatID, space.appendHistories(uncovered))
+		partial, partialUsage, partialTrace, err := m.summarizeChatHistories(chatID, space.appendHistories(uncovered), canonicalLanguage)
 		addUsage(&usage, partialUsage)
 		mergeRecapExecutionTrace(trace, partialTrace)
 
@@ -442,7 +449,7 @@ func (m *Model) mergeReusedRecaps(
 		return nil, errors.New("recaps to merge do not fit in one merge request")
 	}
 
-	merged, mergeUsage, err := m.mergeRecapParts(chatID, parts, trace)
+	merged, mergeUsage, err := m.mergeRecapParts(chatID, parts, canonicalLanguage, trace)
 	addUsage(&usage, mergeUsage)
 
 	if err != nil {
@@ -456,7 +463,7 @@ func (m *Model) mergeReusedRecaps(
 		return nil, errors.New("merged recap is empty after sanitizing")
 	}
 
-	logID, err := m.saveReusedRecap(snapshotAt, chatID, histories, strings.Join(parts, "\n\n"), resolved, usage, m.recapModelName(trace), len(chosen))
+	logID, err := m.saveReusedRecap(snapshotAt, chatID, histories, strings.Join(parts, "\n\n"), resolved, usage, m.recapModelName(trace), len(chosen), canonicalLanguage)
 	if err != nil {
 		return nil, err
 	}
@@ -492,10 +499,10 @@ func addUsage(total *goopenai.Usage, usage goopenai.Usage) {
 	total.TotalTokens += usage.TotalTokens
 }
 
-// mergeRecapParts asks the recap model to merge parts and adds what the call
-// did to trace.
-func (m *Model) mergeRecapParts(chatID int64, parts []string, trace *openai.RecapExecutionTrace) (string, goopenai.Usage, error) {
-	language := m.config.OpenAI.ChatHistoriesSummarizationLanguage
+// mergeRecapParts asks the recap model to merge parts in language and adds
+// what the call did to trace.
+func (m *Model) mergeRecapParts(chatID int64, parts []string, language string, trace *openai.RecapExecutionTrace) (string, goopenai.Usage, error) {
+	canonicalLanguage := canonicalRecapLanguage(language)
 
 	var (
 		merged    string
@@ -509,7 +516,7 @@ func (m *Model) mergeRecapParts(chatID int64, parts []string, trace *openai.Reca
 		response, err := m.openAI.MergeChatHistoriesRecaps(
 			openai.WithRecapExecutionTrace(context.Background(), lastTrace),
 			parts,
-			language,
+			canonicalLanguage,
 		)
 		if response != nil {
 			addUsage(&usage, response.Usage)
@@ -550,6 +557,7 @@ func (m *Model) saveReusedRecap(
 	usage goopenai.Usage,
 	modelName string,
 	reusedRecaps int,
+	language string,
 ) (uuid.UUID, error) {
 	firstMessageID, lastMessageID := messageIDRange(histories)
 
@@ -564,6 +572,7 @@ func (m *Model) saveReusedRecap(
 		SetFromPlatform(int(FromPlatformTelegram)).
 		SetRecapType(int(RecapTypeForGroup)).
 		SetModelName(modelName).
+		SetLanguage(canonicalRecapLanguage(language)).
 		SetFirstMessageID(firstMessageID).
 		SetLastMessageID(lastMessageID).
 		SetReusedRecapCount(reusedRecaps).

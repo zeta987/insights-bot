@@ -458,8 +458,8 @@ func (h *CallbackQueryHandler) handleCallbackQueryPin(c *tgbot.Context) (tgbot.R
 const manualRecapVerifyBudget = 15 * time.Second
 
 // handleCallbackQuerySelectHours handles the callback query and sends a Rich Message recap.
-// Texts use the UI language of the summarized group, also when the recap is
-// requested from a private chat.
+// Both UI labels and generated recap text use the configured language of the
+// summarized group, also when the recap is requested from a private chat.
 func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) (tgbot.Response, error) {
 	// Generating a recap takes longer than Telegram waits for an answer, so
 	// the query is answered right away.
@@ -477,7 +477,17 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		return nil, tgbot.NewExceptionError(fmt.Errorf("invalid hour: %d", data.Hour)).WithReply(replyToMessage)
 	}
 
-	locale := chathistories.NewRecapLocale(c.I18n, c.LanguageForChat(data.ChatID))
+	return h.executeSelectHoursRecap(c, data, messageID, replyToMessage)
+}
+
+func (h *CallbackQueryHandler) executeSelectHoursRecap(
+	c *tgbot.Context,
+	data recap.SelectHourCallbackQueryData,
+	messageID int,
+	replyToMessage *tgbotapi.Message,
+) (tgbot.Response, error) {
+	groupLanguage := c.LanguageForChat(data.ChatID)
+	locale := chathistories.NewRecapLocale(c.I18n, groupLanguage)
 	duration := i18n.M{"Duration": locale.HourCount(data.Hour)}
 
 	inProgressText := c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.generating", duration)
@@ -496,7 +506,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 	)
 	editConfig.ParseMode = tgbotapi.ModeHTML
 
-	_, err = c.Bot.Request(editConfig)
+	_, err := c.Bot.Request(editConfig)
 	if err != nil {
 		h.logger.Error("failed to edit message", zap.Error(err))
 	}
@@ -534,7 +544,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 
 	chatType := telegram.ChatType(histories[len(histories)-1].ChatType)
 
-	recapResult, err := h.chatHistories.SummarizeRecapWindowReusingRecaps(data.ChatID, chatType, window)
+	recapResult, err := h.chatHistories.SummarizeRecapWindowReusingRecaps(data.ChatID, chatType, window, groupLanguage)
 	if err != nil {
 		return nil, tgbot.NewExceptionError(err).WithMessage(failedText).WithReply(replyToMessage)
 	}
@@ -554,7 +564,7 @@ func (h *CallbackQueryHandler) handleCallbackQuerySelectHours(c *tgbot.Context) 
 		groupName = c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.currentChat")
 	}
 
-	condensedSummary, condensedTrace, genErr := h.chatHistories.GenRecapCondensed(data.ChatID, histories, recapResult)
+	condensedSummary, condensedTrace, genErr := h.chatHistories.GenRecapCondensed(data.ChatID, histories, recapResult, groupLanguage)
 	condensedSummary = strings.TrimSpace(condensedSummary)
 	if genErr != nil || condensedSummary == "" {
 		condensedSummary = chathistories.FallbackCondensedSummary(summarizations, locale.FallbackCondensedText(data.Hour))

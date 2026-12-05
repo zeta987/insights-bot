@@ -26,6 +26,10 @@ func (LogChatHistoriesRecap) Fields() []ent.Field {
 		field.Int("total_token_usage").Default(0),
 		field.Int("recap_type").Default(0),
 		field.String("model_name").Default(""),
+		// language is the canonical language code ("en", "zh-TW", "zh-CN") the
+		// recap was generated in. Rows written before this field existed keep
+		// "" and are never reused.
+		field.String("language").Default(""),
 		// first_message_id and last_message_id are the first and last chat
 		// message IDs given to the model. Rows written before these fields
 		// existed keep 0 and are never reused.

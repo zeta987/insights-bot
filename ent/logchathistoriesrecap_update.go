@@ -196,6 +196,20 @@ func (lchru *LogChatHistoriesRecapUpdate) SetNillableModelName(s *string) *LogCh
 	return lchru
 }
 
+// SetLanguage sets the "language" field.
+func (lchru *LogChatHistoriesRecapUpdate) SetLanguage(s string) *LogChatHistoriesRecapUpdate {
+	lchru.mutation.SetLanguage(s)
+	return lchru
+}
+
+// SetNillableLanguage sets the "language" field if the given value is not nil.
+func (lchru *LogChatHistoriesRecapUpdate) SetNillableLanguage(s *string) *LogChatHistoriesRecapUpdate {
+	if s != nil {
+		lchru.SetLanguage(*s)
+	}
+	return lchru
+}
+
 // SetFirstMessageID sets the "first_message_id" field.
 func (lchru *LogChatHistoriesRecapUpdate) SetFirstMessageID(i int64) *LogChatHistoriesRecapUpdate {
 	lchru.mutation.ResetFirstMessageID()
@@ -386,6 +400,9 @@ func (lchru *LogChatHistoriesRecapUpdate) sqlSave(ctx context.Context) (n int, e
 	}
 	if value, ok := lchru.mutation.ModelName(); ok {
 		_spec.SetField(logchathistoriesrecap.FieldModelName, field.TypeString, value)
+	}
+	if value, ok := lchru.mutation.Language(); ok {
+		_spec.SetField(logchathistoriesrecap.FieldLanguage, field.TypeString, value)
 	}
 	if value, ok := lchru.mutation.FirstMessageID(); ok {
 		_spec.SetField(logchathistoriesrecap.FieldFirstMessageID, field.TypeInt64, value)
@@ -603,6 +620,20 @@ func (lchruo *LogChatHistoriesRecapUpdateOne) SetModelName(s string) *LogChatHis
 func (lchruo *LogChatHistoriesRecapUpdateOne) SetNillableModelName(s *string) *LogChatHistoriesRecapUpdateOne {
 	if s != nil {
 		lchruo.SetModelName(*s)
+	}
+	return lchruo
+}
+
+// SetLanguage sets the "language" field.
+func (lchruo *LogChatHistoriesRecapUpdateOne) SetLanguage(s string) *LogChatHistoriesRecapUpdateOne {
+	lchruo.mutation.SetLanguage(s)
+	return lchruo
+}
+
+// SetNillableLanguage sets the "language" field if the given value is not nil.
+func (lchruo *LogChatHistoriesRecapUpdateOne) SetNillableLanguage(s *string) *LogChatHistoriesRecapUpdateOne {
+	if s != nil {
+		lchruo.SetLanguage(*s)
 	}
 	return lchruo
 }
@@ -827,6 +858,9 @@ func (lchruo *LogChatHistoriesRecapUpdateOne) sqlSave(ctx context.Context) (_nod
 	}
 	if value, ok := lchruo.mutation.ModelName(); ok {
 		_spec.SetField(logchathistoriesrecap.FieldModelName, field.TypeString, value)
+	}
+	if value, ok := lchruo.mutation.Language(); ok {
+		_spec.SetField(logchathistoriesrecap.FieldLanguage, field.TypeString, value)
 	}
 	if value, ok := lchruo.mutation.FirstMessageID(); ok {
 		_spec.SetField(logchathistoriesrecap.FieldFirstMessageID, field.TypeInt64, value)

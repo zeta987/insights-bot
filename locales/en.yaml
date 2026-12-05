@@ -112,7 +112,7 @@ commands:
           help: Change the bot language of this group (admins only)
           privateChat: In private chats the bot follows the language of your Telegram app. To change the bot language of a group, send /language in that group.
           groupsOnly: The bot language can only be changed in groups and supergroups.
-          panel: Choose the language of the bot's buttons and messages in this group. Recaps written by the model keep their configured summary language.
+          panel: Choose the language for this group. This setting controls both the bot's buttons and messages and the language of generated chat recaps.
           changed: Bot language changed to {{ .Language }}.
           toast: Language set to {{ .Language }}
           unchanged: "{{ .Language }} is already selected"

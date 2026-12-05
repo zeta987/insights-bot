@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/samber/lo"
 	"github.com/sashabaranov/go-openai"
 )
@@ -72,15 +73,11 @@ func (c *OpenAIClient) MergeChatHistoriesRecaps(ctx context.Context, recaps []st
 		return nil, errors.New("no recaps to merge")
 	}
 
-	if language == "" {
-		language = c.defaultSummarizationLanguage
-	}
-
 	sb := new(strings.Builder)
 
 	err := ChatHistoriesRecapMergeUserPrompt.Execute(sb, ChatHistoriesRecapMergePromptInputs{
 		Recaps:   parts,
-		Language: lo.Ternary(language != "", language, "Simplified Chinese"),
+		Language: i18n.PromptLanguageName(language),
 	})
 	if err != nil {
 		return nil, err

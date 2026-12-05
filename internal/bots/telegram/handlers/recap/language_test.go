@@ -191,7 +191,7 @@ func TestRenderLanguagePanelUsesGroupLanguage(t *testing.T) {
 
 	text, markup, err := renderLanguagePanel(c, assigner.assign, -100, 42, "")
 	require.NoError(t, err)
-	assert.Contains(t, text, "Choose the language")
+	assert.Equal(t, "Choose the language for this group. This setting controls both the bot's buttons and messages and the language of generated chat recaps.", text)
 	require.Len(t, markup.InlineKeyboard, 3)
 	assert.Equal(t, []string{"🔘 English", "繁體中文", "简体中文"}, buttonTexts(markup.InlineKeyboard[1]))
 	assert.Equal(t, []string{"✅ Done"}, buttonTexts(markup.InlineKeyboard[2]))
@@ -206,7 +206,7 @@ func TestRenderLanguagePanelUsesGroupLanguage(t *testing.T) {
 	statusLine := c.T("commands.groups.recap.commands.language.changed", i18n.M{"Language": i18n.UILanguageNativeName(i18n.LanguageSimplifiedChinese)})
 	text, markup, err = renderLanguagePanel(c, assigner.assign, -100, 42, statusLine)
 	require.NoError(t, err)
-	assert.Equal(t, "请选择 Bot 在本群组中使用的按钮与消息语言。由模型撰写的回顾内容会继续使用已配置的总结语言。\n\nBot 语言已切换为 简体中文。", text)
+	assert.Equal(t, "请选择本群组的语言。此设置会同时控制 Bot 的按钮与消息界面，以及生成的聊天回顾语言。\n\nBot 语言已切换为 简体中文。", text)
 	assert.Equal(t, []string{"English", "繁體中文", "🔘 简体中文"}, buttonTexts(markup.InlineKeyboard[1]))
 	assert.Equal(t, []string{"✅ 完成"}, buttonTexts(markup.InlineKeyboard[2]))
 }

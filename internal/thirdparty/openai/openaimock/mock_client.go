@@ -83,11 +83,12 @@ type MockClient struct {
 		result1 string
 		result2 error
 	}
-	SarcasticCondenseStub        func(context.Context, string) (string, error)
+	SarcasticCondenseStub        func(context.Context, string, string) (string, error)
 	sarcasticCondenseMutex       sync.RWMutex
 	sarcasticCondenseArgsForCall []struct {
 		arg1 context.Context
 		arg2 string
+		arg3 string
 	}
 	sarcasticCondenseReturns struct {
 		result1 string
@@ -558,19 +559,20 @@ func (fake *MockClient) ReviewMediaDescriptionReturnsOnCall(i int, result1 strin
 	}{result1, result2}
 }
 
-func (fake *MockClient) SarcasticCondense(arg1 context.Context, arg2 string) (string, error) {
+func (fake *MockClient) SarcasticCondense(arg1 context.Context, arg2 string, arg3 string) (string, error) {
 	fake.sarcasticCondenseMutex.Lock()
 	ret, specificReturn := fake.sarcasticCondenseReturnsOnCall[len(fake.sarcasticCondenseArgsForCall)]
 	fake.sarcasticCondenseArgsForCall = append(fake.sarcasticCondenseArgsForCall, struct {
 		arg1 context.Context
 		arg2 string
-	}{arg1, arg2})
+		arg3 string
+	}{arg1, arg2, arg3})
 	stub := fake.SarcasticCondenseStub
 	fakeReturns := fake.sarcasticCondenseReturns
-	fake.recordInvocation("SarcasticCondense", []interface{}{arg1, arg2})
+	fake.recordInvocation("SarcasticCondense", []interface{}{arg1, arg2, arg3})
 	fake.sarcasticCondenseMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2)
+		return stub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1, ret.result2
@@ -584,17 +586,17 @@ func (fake *MockClient) SarcasticCondenseCallCount() int {
 	return len(fake.sarcasticCondenseArgsForCall)
 }
 
-func (fake *MockClient) SarcasticCondenseCalls(stub func(context.Context, string) (string, error)) {
+func (fake *MockClient) SarcasticCondenseCalls(stub func(context.Context, string, string) (string, error)) {
 	fake.sarcasticCondenseMutex.Lock()
 	defer fake.sarcasticCondenseMutex.Unlock()
 	fake.SarcasticCondenseStub = stub
 }
 
-func (fake *MockClient) SarcasticCondenseArgsForCall(i int) (context.Context, string) {
+func (fake *MockClient) SarcasticCondenseArgsForCall(i int) (context.Context, string, string) {
 	fake.sarcasticCondenseMutex.RLock()
 	defer fake.sarcasticCondenseMutex.RUnlock()
 	argsForCall := fake.sarcasticCondenseArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *MockClient) SarcasticCondenseReturns(result1 string, result2 error) {

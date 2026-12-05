@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	goopenai "github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/ratelimit"
@@ -36,7 +37,7 @@ func TestMergeChatHistoriesRecapsSendsPartsAndKeepsMarkers(t *testing.T) {
 		require.Contains(t, payload.Messages[0].Content, ChatHistoriesRecapMergeSystemPrompt)
 		require.Contains(t, payload.Messages[2].Content, "上網")
 		require.NotContains(t, payload.Messages[2].Content, "Part 1 of 2")
-		require.Contains(t, payload.Messages[1].Content, "Traditional Chinese")
+		require.Contains(t, payload.Messages[1].Content, "Traditional Chinese (Taiwan)")
 		require.Contains(t, payload.Messages[1].Content, "Part 1 of 2:\n## Earlier\n\n- Old decision {{tg-ref:1}}")
 		require.Contains(t, payload.Messages[1].Content, "Part 2 of 2:\n## Newer\n\n- New decision {{tg-ref:3}}")
 
@@ -63,7 +64,7 @@ func TestMergeChatHistoriesRecapsSendsPartsAndKeepsMarkers(t *testing.T) {
 	response, err := client.MergeChatHistoriesRecaps(
 		WithRecapExecutionTrace(context.Background(), trace),
 		[]string{"## Earlier\n\n- Old decision {{tg-ref:1}}", "## Newer\n\n- New decision {{tg-ref:3}}"},
-		"Traditional Chinese",
+		i18n.LanguageTraditionalChinese,
 	)
 	require.NoError(t, err)
 	require.Equal(t, 1, requestCount)

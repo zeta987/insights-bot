@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/insights-bot/ent"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
@@ -108,7 +109,7 @@ func TestEditDuringAWindowReadIsStampedAfterItsSnapshot(t *testing.T) {
 
 	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:3}}"), nil)
 
-	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, window)
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, window, i18n.DefaultUILanguage)
 	require.NoError(t, err)
 	assert.Equal(t, window.SnapshotAt, f.savedRecap(logID).CreatedAt)
 
@@ -138,7 +139,7 @@ func TestRecapOfMessagesStoredJustBeforeTheReadIsReusable(t *testing.T) {
 
 	f.openAI.SummarizeChatHistoriesReturns(completion("## 話題\n\n- 結論 {{tg-ref:1}}"), nil)
 
-	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.window())
+	logID, _, _, err := f.model.SummarizeRecapWindow(f.chatID, telegram.ChatTypeSuperGroup, f.window(), i18n.DefaultUILanguage)
 	require.NoError(t, err)
 
 	f.reloadHistories()

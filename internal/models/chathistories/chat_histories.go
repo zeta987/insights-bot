@@ -760,22 +760,24 @@ func appendRichRecapPrompt(histories []*ent.ChatHistories, virtualToReal map[int
 	return strings.Join(lines, "\n"), nextVirtualID
 }
 
-// SummarizeRecapWindow summarizes the messages of window and saves the recap,
-// stamped with the time the window was read; see RecapWindow.SnapshotAt.
-func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, window RecapWindow) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
-	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories, window.DroppedMessageIDs)
+// SummarizeRecapWindow summarizes the messages of window in language (canonical
+// code, defaulting to "en") and saves the recap, stamped with the time the
+// window was read; see RecapWindow.SnapshotAt.
+func (m *Model) SummarizeRecapWindow(chatID int64, chatType telegram.ChatType, window RecapWindow, language string) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	return m.summarizeChatHistoriesAt(window.SnapshotAt, chatID, chatType, window.Histories, window.DroppedMessageIDs, language)
 }
 
-// summarizeChatHistoriesAt summarizes histories and saves the recap with
-// created_at snapshotAt, the time histories were read. A recap is reused only
-// while none of its messages has updated_at at or after its created_at, so
+// summarizeChatHistoriesAt summarizes histories in language and saves the recap
+// with created_at snapshotAt, the time histories were read. A recap is reused
+// only while none of its messages has updated_at at or after its created_at, so
 // stamping the read time, instead of the time the recap was saved, keeps
 // edits made while the recap was generated from leaving pre-edit text
 // reusable. dropped are the sorted message IDs the window left out; a recap
 // whose range contains one is saved without a range, so it is never reused.
-func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatType telegram.ChatType, histories []*ent.ChatHistories, dropped []int64, language string) (uuid.UUID, []string, *openai.RecapExecutionTrace, error) {
+	canonicalLanguage := canonicalRecapLanguage(language)
 	chatHistories, virtualToReal := buildRichRecapPrompt(histories)
-	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories)
+	summarizations, statusUsage, recapTrace, err := m.summarizeChatHistories(chatID, chatHistories, canonicalLanguage)
 	if err != nil {
 		return uuid.Nil, []string{}, recapTrace, err
 	}
@@ -803,6 +805,7 @@ func (m *Model) summarizeChatHistoriesAt(snapshotAt int64, chatID int64, chatTyp
 		SetFromPlatform(int(FromPlatformTelegram)).
 		SetRecapType(int(RecapTypeForGroup)).
 		SetModelName(modelName).
+		SetLanguage(canonicalLanguage).
 		SetFirstMessageID(firstMessageID).
 		SetLastMessageID(lastMessageID).
 		SetCreatedAt(snapshotAt).
