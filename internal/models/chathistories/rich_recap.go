@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
@@ -421,25 +420,11 @@ func NextRecapLanguage(currentLanguage string, availableLanguages []string) (str
 	return "", false
 }
 
-func isValidRecapLanguageToken(token string) bool {
-	if token == "" {
-		return false
-	}
-
-	for _, r := range token {
-		if r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) {
-			return false
-		}
-	}
-
-	return true
-}
-
 // BuildRecapLanguageCallbackData formats and validates a direct language-switch
 // callback_data string (`rl:<token>:<targetLanguage>`), enforcing Telegram's
 // 64-byte limit.
 func BuildRecapLanguageCallbackData(token string, targetLanguage string) (string, error) {
-	if !isValidRecapLanguageToken(token) {
+	if !isValidRecapLanguageVariantToken(token) {
 		return "", errors.New("invalid recap language callback token")
 	}
 
@@ -472,7 +457,7 @@ func ParseRecapLanguageCallbackData(data string) (string, string, bool) {
 		return "", "", false
 	}
 
-	if !isValidRecapLanguageToken(token) || !i18n.IsSupportedUILanguage(targetLanguage) {
+	if !isValidRecapLanguageVariantToken(token) || !i18n.IsSupportedUILanguage(targetLanguage) {
 		return "", "", false
 	}
 
@@ -651,7 +636,10 @@ func ComposeRichRecapMessagesAligned(
 		}
 	}
 
-	bodies := packRichRecapToPartCount(summary, detailedSummaries, targetParts, contentLimit)
+	bodies, err := packRichRecapToPartCount(summary, detailedSummaries, targetParts, contentLimit)
+	if err != nil {
+		return nil, err
+	}
 	if len(bodies) == 0 {
 		return []string{}, nil
 	}
@@ -905,21 +893,21 @@ func truncateRichMarkdownForBudget(text string, maxBytes int) string {
 	return head + richRecapTruncationEllipsis
 }
 
-func packRichRecapToPartCount(summary RichRecapSummary, detailedSummaries []string, targetParts int, contentLimit int) []string {
+func packRichRecapToPartCount(summary RichRecapSummary, detailedSummaries []string, targetParts int, contentLimit int) ([]string, error) {
 	bodies := composeRichRecapMessagesWithLimit(summary, detailedSummaries, contentLimit)
 	if len(bodies) == 0 || len(bodies) == targetParts {
-		return bodies
+		return bodies, nil
 	}
 
 	if len(bodies) > targetParts {
-		bodies = shrinkRichRecapToPartCount(summary, detailedSummaries, bodies, targetParts, contentLimit)
+		summary, detailedSummaries, bodies = shrinkRichRecapToPartCount(summary, detailedSummaries, bodies, targetParts, contentLimit)
 	}
 
 	if len(bodies) < targetParts {
-		bodies = expandRichRecapToPartCount(summary, detailedSummaries, bodies, targetParts, contentLimit)
+		return expandRichRecapToPartCount(summary, detailedSummaries, targetParts, contentLimit)
 	}
 
-	return bodies
+	return bodies, nil
 }
 
 func binarySearchBoundedRichRecap(
@@ -927,18 +915,23 @@ func binarySearchBoundedRichRecap(
 	targetParts int,
 	contentLimit int,
 	compose func(trimmed string) []string,
-) []string {
+) ([]string, string) {
 	lo := 0
 	hi := len(text)
 
-	var best []string
+	var (
+		best        []string
+		bestTrimmed string
+	)
 
 	for lo <= hi {
 		mid := lo + (hi-lo)/2
-		candidate := compose(truncateRichMarkdownForBudget(text, mid))
+		trimmed := truncateRichMarkdownForBudget(text, mid)
+		candidate := compose(trimmed)
 
 		if len(candidate) <= targetParts && allPartsWithinLimit(candidate, contentLimit) {
 			best = candidate
+			bestTrimmed = trimmed
 			lo = mid + 1
 
 			continue
@@ -947,7 +940,7 @@ func binarySearchBoundedRichRecap(
 		hi = mid - 1
 	}
 
-	return best
+	return best, bestTrimmed
 }
 
 func shrinkRichRecapToPartCount(
@@ -956,10 +949,10 @@ func shrinkRichRecapToPartCount(
 	current []string,
 	targetParts int,
 	contentLimit int,
-) []string {
+) (RichRecapSummary, []string, []string) {
 	joinedDetailed := joinRichMarkdownSummaries(detailedSummaries)
 	if joinedDetailed != "" {
-		best := binarySearchBoundedRichRecap(joinedDetailed, targetParts, contentLimit, func(trimmed string) []string {
+		best, bestTrimmed := binarySearchBoundedRichRecap(joinedDetailed, targetParts, contentLimit, func(trimmed string) []string {
 			if trimmed == "" {
 				return composeRichRecapMessagesWithLimit(summary, nil, contentLimit)
 			}
@@ -967,24 +960,32 @@ func shrinkRichRecapToPartCount(
 			return composeRichRecapMessagesWithLimit(summary, []string{trimmed}, contentLimit)
 		})
 		if len(best) > 0 {
-			return best
+			var shrunkDetailed []string
+			if bestTrimmed != "" {
+				shrunkDetailed = []string{bestTrimmed}
+			}
+
+			return summary, shrunkDetailed, best
 		}
 	}
 
 	if summary.condensed != "" {
-		best := binarySearchBoundedRichRecap(summary.condensed, targetParts, contentLimit, func(trimmed string) []string {
+		best, bestTrimmed := binarySearchBoundedRichRecap(summary.condensed, targetParts, contentLimit, func(trimmed string) []string {
 			trimmedSummary := summary
 			trimmedSummary.condensed = trimmed
 
 			return composeRichRecapMessagesWithLimit(trimmedSummary, nil, contentLimit)
 		})
 		if len(best) > 0 {
-			return best
+			trimmedSummary := summary
+			trimmedSummary.condensed = bestTrimmed
+
+			return trimmedSummary, nil, best
 		}
 	}
 
 	if summary.intro != "" {
-		best := binarySearchBoundedRichRecap(summary.intro, targetParts, contentLimit, func(trimmed string) []string {
+		best, bestTrimmed := binarySearchBoundedRichRecap(summary.intro, targetParts, contentLimit, func(trimmed string) []string {
 			trimmedSummary := summary
 			trimmedSummary.condensed = ""
 			trimmedSummary.intro = trimmed
@@ -992,17 +993,33 @@ func shrinkRichRecapToPartCount(
 			return composeRichRecapMessagesWithLimit(trimmedSummary, nil, contentLimit)
 		})
 		if len(best) > 0 {
-			return best
+			trimmedSummary := summary
+			trimmedSummary.condensed = ""
+			trimmedSummary.intro = bestTrimmed
+
+			return trimmedSummary, nil, best
 		}
 	}
 
-	return current[:targetParts]
+	return summary, detailedSummaries, current[:targetParts]
 }
 
 func expandRichRecapToPartCount(
 	summary RichRecapSummary,
 	detailedSummaries []string,
-	current []string,
+	targetParts int,
+	contentLimit int,
+) ([]string, error) {
+	if exactBest := binarySearchExpandRichRecap(summary, detailedSummaries, targetParts, contentLimit); len(exactBest) == targetParts {
+		return exactBest, nil
+	}
+
+	return splitRichRecapToExactPartCount(summary, detailedSummaries, targetParts, contentLimit)
+}
+
+func binarySearchExpandRichRecap(
+	summary RichRecapSummary,
+	detailedSummaries []string,
 	targetParts int,
 	contentLimit int,
 ) []string {
@@ -1033,16 +1050,346 @@ func expandRichRecapToPartCount(
 		hi = mid - 1
 	}
 
-	if len(exactBest) == targetParts {
-		return exactBest
+	return exactBest
+}
+
+type richRecapSectionPiece struct {
+	label string
+	body  string
+}
+
+func (p richRecapSectionPiece) render() string {
+	if p.label == "" {
+		return p.body
 	}
 
-	padded := append([]string(nil), current...)
-	for len(padded) < targetParts {
-		padded = append(padded, padded[len(padded)-1])
+	return richRecapFoldOpen(p.label) + p.body + richRecapFoldClose
+}
+
+func buildRichRecapSectionPieces(summary RichRecapSummary, detailedSummaries []string, contentLimit int) []richRecapSectionPiece {
+	labels := summary.labels.withDefaults()
+	rawSections := []richRecapSectionPiece{
+		{label: "", body: summary.intro},
+		{label: labels.condensed, body: summary.condensed},
+		{label: "", body: summary.notice},
+		{label: labels.detailed, body: joinRichMarkdownSummaries(detailedSummaries)},
+		{label: labels.modelInfo, body: summary.modelInfo},
 	}
 
-	return padded
+	pieces := make([]richRecapSectionPiece, 0, len(rawSections))
+
+	for _, section := range rawSections {
+		body := normalizeRichMarkdown(section.body)
+		if body == "" {
+			continue
+		}
+
+		piece := richRecapSectionPiece{label: section.label, body: body}
+		if len(piece.render()) <= contentLimit {
+			pieces = append(pieces, piece)
+
+			continue
+		}
+
+		wrapperSize := 0
+		if section.label != "" {
+			wrapperSize = len(richRecapFoldOpen(section.label)) + len(richRecapFoldClose)
+		}
+
+		chunkLimit := contentLimit - wrapperSize
+		if chunkLimit < utf8.UTFMax {
+			continue
+		}
+
+		for _, chunk := range packRichMarkdownBlocks(splitRichMarkdownBlocks(body), chunkLimit, chunkLimit) {
+			pieces = append(pieces, richRecapSectionPiece{label: section.label, body: chunk})
+		}
+	}
+
+	return pieces
+}
+
+func splitRichRecapToExactPartCount(
+	summary RichRecapSummary,
+	detailedSummaries []string,
+	targetParts int,
+	contentLimit int,
+) ([]string, error) {
+	pieces := buildRichRecapSectionPieces(summary, detailedSummaries, contentLimit)
+	if len(pieces) == 0 {
+		return []string{}, nil
+	}
+
+	for len(pieces) < targetParts {
+		bestIdx := -1
+		bestSize := 0
+
+		var bestLeft, bestRight string
+
+		for idx, piece := range pieces {
+			if len(piece.body) <= bestSize {
+				continue
+			}
+
+			left, right, ok := splitRichRecapPieceBody(piece.body)
+			if !ok {
+				continue
+			}
+
+			bestIdx = idx
+			bestSize = len(piece.body)
+			bestLeft = left
+			bestRight = right
+		}
+
+		if bestIdx < 0 {
+			return nil, fmt.Errorf("cannot split recap content into %d distinct parts (produced %d)", targetParts, len(pieces))
+		}
+
+		updated := make([]richRecapSectionPiece, 0, len(pieces)+1)
+		updated = append(updated, pieces[:bestIdx]...)
+		updated = append(updated,
+			richRecapSectionPiece{label: pieces[bestIdx].label, body: bestLeft},
+			richRecapSectionPiece{label: pieces[bestIdx].label, body: bestRight},
+		)
+		updated = append(updated, pieces[bestIdx+1:]...)
+		pieces = updated
+	}
+
+	parts, ok := partitionRichRecapPieces(pieces, targetParts, contentLimit)
+	if !ok || !allPartsWithinLimit(parts, contentLimit) {
+		return nil, fmt.Errorf("cannot pack recap content into %d parts within %d bytes", targetParts, contentLimit)
+	}
+
+	return parts, nil
+}
+
+func partitionRichRecapPieces(pieces []richRecapSectionPiece, targetParts int, contentLimit int) ([]string, bool) {
+	n := len(pieces)
+	if n < targetParts || targetParts <= 0 {
+		return nil, false
+	}
+
+	rendered := make([]string, n)
+	prefixLen := make([]int, n+1)
+
+	for idx, piece := range pieces {
+		rendered[idx] = piece.render()
+		prefixLen[idx+1] = prefixLen[idx] + len(rendered[idx])
+	}
+
+	sepLen := len(richRecapBlockSeparator)
+	groupBytes := func(start, end int) int {
+		return (prefixLen[end] - prefixLen[start]) + (end-start-1)*sepLen
+	}
+
+	inf := contentLimit + 1
+
+	dp := make([][]int, targetParts+1)
+	splitAt := make([][]int, targetParts+1)
+
+	for p := range targetParts + 1 {
+		dp[p] = make([]int, n+1)
+		splitAt[p] = make([]int, n+1)
+
+		for j := range n + 1 {
+			dp[p][j] = inf
+		}
+	}
+
+	dp[0][0] = 0
+
+	for p := 1; p <= targetParts; p++ {
+		for j := p; j <= n; j++ {
+			for i := p - 1; i < j; i++ {
+				if dp[p-1][i] > contentLimit {
+					continue
+				}
+
+				size := groupBytes(i, j)
+				if size > contentLimit {
+					continue
+				}
+
+				cost := max(dp[p-1][i], size)
+				if cost < dp[p][j] {
+					dp[p][j] = cost
+					splitAt[p][j] = i
+				}
+			}
+		}
+	}
+
+	if dp[targetParts][n] > contentLimit {
+		return nil, false
+	}
+
+	parts := make([]string, targetParts)
+	end := n
+
+	for p := targetParts; p >= 1; p-- {
+		start := splitAt[p][end]
+		parts[p-1] = strings.Join(rendered[start:end], richRecapBlockSeparator)
+		end = start
+	}
+
+	return parts, true
+}
+
+func hasVisibleRichSplitContent(markdown string) bool {
+	trimmed := strings.TrimSpace(markdown)
+	if trimmed == "" || strings.TrimLeft(trimmed, "#>- \t") == "" {
+		return false
+	}
+
+	return RichMarkdownToPlainText(trimmed) != ""
+}
+
+func splitRichRecapPieceBody(body string) (string, string, bool) {
+	body = normalizeRichMarkdown(body)
+	if body == "" {
+		return "", "", false
+	}
+
+	if blocks := splitRichMarkdownBlocks(body); len(blocks) >= 2 {
+		if left, right, ok := splitJoinedSlicesAtBalancedCut(blocks, "\n\n"); ok {
+			return left, right, true
+		}
+	}
+
+	if lines := strings.Split(body, "\n"); len(lines) >= 2 {
+		if left, right, ok := splitJoinedSlicesAtBalancedCut(lines, "\n"); ok {
+			return left, right, true
+		}
+	}
+
+	return splitSingleLineOutsideProtectedSpans(body)
+}
+
+func splitJoinedSlicesAtBalancedCut(items []string, sep string) (string, string, bool) {
+	bestCut := -1
+	bestDiff := -1
+
+	for cut := 1; cut < len(items); cut++ {
+		left := strings.TrimSpace(strings.Join(items[:cut], sep))
+		right := strings.TrimSpace(strings.Join(items[cut:], sep))
+
+		if !hasVisibleRichSplitContent(left) || !hasVisibleRichSplitContent(right) {
+			continue
+		}
+
+		diff := len(left) - len(right)
+		if diff < 0 {
+			diff = -diff
+		}
+
+		if bestCut < 0 || diff < bestDiff {
+			bestCut = cut
+			bestDiff = diff
+		}
+	}
+
+	if bestCut < 0 {
+		return "", "", false
+	}
+
+	return strings.TrimSpace(strings.Join(items[:bestCut], sep)),
+		strings.TrimSpace(strings.Join(items[bestCut:], sep)),
+		true
+}
+
+func isPreferredInlineSplitRune(r rune) bool {
+	switch r {
+	case ' ', '\t', '。', '！', '？', '；', '，', '、', '.', ',', ';', '!', '?':
+		return true
+	default:
+		return false
+	}
+}
+
+func hasOddTrailingBackslashes(text string) bool {
+	count := 0
+	for idx := len(text) - 1; idx >= 0 && text[idx] == '\\'; idx-- {
+		count++
+	}
+
+	return count%2 == 1
+}
+
+type inlineSplitCandidate struct {
+	left  string
+	right string
+	diff  int
+}
+
+func (c *inlineSplitCandidate) consider(left, right string, diff int) {
+	if c.diff < 0 || diff < c.diff {
+		c.left = left
+		c.right = right
+		c.diff = diff
+	}
+}
+
+func splitSingleLineOutsideProtectedSpans(line string) (string, string, bool) {
+	protectedSpans := make([][2]int, 0)
+
+	for _, pattern := range richMarkdownProtectedSpanPatterns {
+		for _, match := range pattern.FindAllStringIndex(line, -1) {
+			protectedSpans = append(protectedSpans, [2]int{match[0], match[1]})
+		}
+	}
+
+	isInsideProtected := func(pos int) bool {
+		for _, span := range protectedSpans {
+			if span[0] < pos && pos < span[1] {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	preferred := inlineSplitCandidate{diff: -1}
+	fallback := inlineSplitCandidate{diff: -1}
+
+	var prevRune rune
+
+	for pos, r := range line {
+		prev := prevRune
+		prevRune = r
+
+		if pos == 0 || isInsideProtected(pos) || hasOddTrailingBackslashes(line[:pos]) {
+			continue
+		}
+
+		left := strings.TrimSpace(line[:pos])
+		right := strings.TrimSpace(line[pos:])
+
+		if !hasVisibleRichSplitContent(left) || !hasVisibleRichSplitContent(right) {
+			continue
+		}
+
+		diff := len(left) - len(right)
+		if diff < 0 {
+			diff = -diff
+		}
+
+		if isPreferredInlineSplitRune(prev) || isPreferredInlineSplitRune(r) {
+			preferred.consider(left, right, diff)
+		} else {
+			fallback.consider(left, right, diff)
+		}
+	}
+
+	if preferred.diff >= 0 {
+		return preferred.left, preferred.right, true
+	}
+
+	if fallback.diff >= 0 {
+		return fallback.left, fallback.right, true
+	}
+
+	return "", "", false
 }
 
 // richRecapPacker fills rich messages section by section, keeping each

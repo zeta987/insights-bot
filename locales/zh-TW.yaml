@@ -109,7 +109,7 @@ commands:
             pinEnableFailed: 釘選功能開啟失敗，請稍後再試！
             pinDisableFailed: 釘選功能關閉失敗，請稍後再試！
         language:
-          help: 切換本群組的 Bot 介面語言（需要管理員權限）
+          help: 切換本群組的 Bot 介面與聊天回顧語言（需要管理員權限）
           privateChat: 私訊中 Bot 會依你的 Telegram App 語言顯示。如果要切換群組的 Bot 語言，請在該群組內傳送 /language。
           groupsOnly: 只有在群組和超級群組內才可以切換 Bot 語言喔！
           panel: 請選擇本群組的語言。這項設定會同時控制 Bot 的按鈕與訊息介面，以及產生的聊天回顧語言。

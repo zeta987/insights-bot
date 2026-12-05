@@ -52,8 +52,7 @@ type RichMessageConfig struct {
 
 func (config RichMessageConfig) isEphemeralCallbackReply() bool {
 	return config.EphemeralMessageParameters != nil &&
-		config.EphemeralMessageParameters.CallbackQueryID != "" &&
-		config.EphemeralMessageParameters.ReceiverUserID == 0
+		strings.TrimSpace(config.EphemeralMessageParameters.CallbackQueryID) != ""
 }
 
 func (config RichMessageConfig) params() (tgbotapi.Params, error) {

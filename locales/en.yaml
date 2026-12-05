@@ -109,7 +109,7 @@ commands:
             pinEnableFailed: Failed to turn on pinning. Please try again later.
             pinDisableFailed: Failed to turn off pinning. Please try again later.
         language:
-          help: Change the bot language of this group (admins only)
+          help: Change the bot UI and chat recap language of this group (admins only)
           privateChat: In private chats the bot follows the language of your Telegram app. To change the bot language of a group, send /language in that group.
           groupsOnly: The bot language can only be changed in groups and supergroups.
           panel: Choose the language for this group. This setting controls both the bot's buttons and messages and the language of generated chat recaps.

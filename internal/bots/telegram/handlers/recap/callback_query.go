@@ -560,9 +560,6 @@ func (h *CallbackQueryHandler) executeSelectHoursRecap(
 		actorName = c.Update.CallbackQuery.From.UserName
 	}
 	groupName := strings.TrimSpace(data.ChatTitle)
-	if groupName == "" {
-		groupName = c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.currentChat")
-	}
 
 	condensedSummary, condensedTrace, genErr := h.chatHistories.GenRecapCondensed(data.ChatID, histories, recapResult, groupLanguage)
 	condensedSummary = strings.TrimSpace(condensedSummary)
@@ -585,7 +582,7 @@ func (h *CallbackQueryHandler) executeSelectHoursRecap(
 
 	deliveryChatType := telegram.ChatType(c.Update.CallbackQuery.Message.Chat.Type)
 	isGroupPublicDelivery := data.RecapMode != tgchat.AutoRecapSendModeOnlyPrivateSubscriptions &&
-		(deliveryChatType == telegram.ChatTypeGroup || deliveryChatType == telegram.ChatTypeSuperGroup)
+		deliveryChatType.IsGroup()
 
 	var parts []string
 	if isGroupPublicDelivery {
@@ -601,6 +598,10 @@ func (h *CallbackQueryHandler) executeSelectHoursRecap(
 		})
 		parts = prepared.Parts
 	} else {
+		if summaryConfig.Title == "" {
+			summaryConfig.Title = c.TForChat(data.ChatID, "commands.groups.recap.commands.recap.currentChat")
+		}
+
 		recapSummary := chathistories.BuildRichRecapSummary(summaryConfig)
 		parts = chathistories.ComposeRichRecapMessages(recapSummary, summarizations)
 	}

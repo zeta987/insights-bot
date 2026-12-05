@@ -452,3 +452,77 @@ func TestMigrateRecapLanguageVariantsOfChatFromChatIDToChatID(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, found)
 }
+
+func TestRecapLanguageTokenValidationAgreesAcrossBuildParseSaveAndFind(t *testing.T) {
+	ctx := context.Background()
+	chatID := newVariantTestChatID(t)
+	validVariants := map[string]string{
+		i18n.LanguageEnglish: "English recap",
+	}
+
+	// nil-ent model proves malformed tokens are rejected before ever querying Postgres.
+	nilEntModel := &Model{}
+
+	cases := []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{name: "standard url-safe token", value: "Ab09_-zZ1234", valid: true},
+		{name: "max 48-byte url-safe token", value: strings.Repeat("a", maxRecapLanguageVariantTokenLen), valid: true},
+		{name: "49-byte overlong token", value: strings.Repeat("a", maxRecapLanguageVariantTokenLen+1), valid: false},
+		{name: "contains slash", value: "bad/token", valid: false},
+		{name: "contains ampersand", value: "bad&token", valid: false},
+		{name: "contains angle bracket", value: "bad<token>", valid: false},
+		{name: "contains quote", value: `bad"token`, valid: false},
+		{name: "contains non-ASCII", value: "中文token", valid: false},
+		{name: "contains colon", value: "bad:token", valid: false},
+		{name: "contains space", value: "bad token", valid: false},
+		{name: "empty token", value: "", valid: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			built, buildErr := BuildRecapLanguageCallbackData(tc.value, i18n.LanguageEnglish)
+			parsedTok, parsedLang, parseOK := ParseRecapLanguageCallbackData(RecapLanguageCallbackPrefix + tc.value + ":" + i18n.LanguageEnglish)
+
+			if tc.valid {
+				require.NoError(t, buildErr)
+				assert.Equal(t, RecapLanguageCallbackPrefix+tc.value+":"+i18n.LanguageEnglish, built)
+				assert.True(t, parseOK)
+				assert.Equal(t, tc.value, parsedTok)
+				assert.Equal(t, i18n.LanguageEnglish, parsedLang)
+
+				saved, saveErr := model.SaveRecapLanguageVariants(ctx, SaveRecapLanguageVariantsParams{
+					Token:           tc.value,
+					ChatID:          chatID,
+					DefaultLanguage: i18n.LanguageEnglish,
+					Variants:        validVariants,
+				})
+				require.NoError(t, saveErr)
+				assert.Equal(t, tc.value, saved.Token)
+
+				return
+			}
+
+			require.Error(t, buildErr)
+			assert.False(t, parseOK)
+
+			if tc.value != "" {
+				saved, saveErr := model.SaveRecapLanguageVariants(ctx, SaveRecapLanguageVariantsParams{
+					Token:           tc.value,
+					ChatID:          chatID,
+					DefaultLanguage: i18n.LanguageEnglish,
+					Variants:        validVariants,
+				})
+				require.Error(t, saveErr)
+				assert.Nil(t, saved)
+			}
+
+			got, found, findErr := nilEntModel.FindRecapLanguageVariantsByToken(ctx, tc.value)
+			require.NoError(t, findErr, "malformed token must return (nil, false, nil) before hitting datastore")
+			assert.False(t, found)
+			assert.Nil(t, got)
+		})
+	}
+}

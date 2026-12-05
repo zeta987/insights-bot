@@ -2,12 +2,13 @@ package chathistories
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"sync"
 
 	"go.uber.org/zap"
 
-	"github.com/nekomeowww/insights-bot/ent/recaplanguagevariants"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
@@ -55,10 +56,6 @@ type recapTranslationOutcome struct {
 	result   *openai.RecapTranslationResult
 	trace    *openai.TranslationExecutionTrace
 	err      error
-}
-
-func isGroupRecapChatType(chatType telegram.ChatType) bool {
-	return chatType == telegram.ChatTypeGroup || chatType == telegram.ChatTypeSuperGroup
 }
 
 func resolveDetailedSummariesForLanguage(
@@ -146,7 +143,7 @@ func (m *Model) PrepareGroupMultilingualRecap(
 	}
 
 	sourceCondensed := SanitizeCondensedRecapMarkdown(cleanCondensedSummaryForDisplay(params.CondensedSummary))
-	if !isGroupRecapChatType(params.ChatType) || m == nil || m.openAI == nil || (sourceCondensed == "" && len(sourceDetailed) == 0) {
+	if !params.ChatType.IsGroup() || m == nil || m.openAI == nil || (sourceCondensed == "" && len(sourceDetailed) == 0) {
 		defaultParts := ComposeRichRecapMessages(buildSummary(defaultLanguage, params.CondensedSummary, nil), defaultResolvedDetailed)
 
 		return &PreparedGroupMultilingualRecap{
@@ -355,10 +352,26 @@ func (m *Model) persistRecapPartVariants(
 	defaultLanguage string,
 	partVariants []RichRecapPartVariants,
 ) bool {
-	savedTokens := make([]string, 0, len(partVariants))
+	if m == nil || m.ent == nil {
+		m.logError("failed to persist recap language variants: datastore client is not initialized",
+			zap.Int64("chat_id", chatID),
+		)
+
+		return false
+	}
+
+	tx, err := m.ent.Tx(ctx)
+	if err != nil {
+		m.logError("failed to begin transaction for recap language variants, falling back to buttonless default recap",
+			zap.Int64("chat_id", chatID),
+			zap.Error(err),
+		)
+
+		return false
+	}
 
 	for idx, pv := range partVariants {
-		_, err := m.SaveRecapLanguageVariants(ctx, SaveRecapLanguageVariantsParams{
+		_, err := saveRecapLanguageVariantsWithClient(ctx, tx.RecapLanguageVariants, SaveRecapLanguageVariantsParams{
 			Token:           pv.Token,
 			ChatID:          chatID,
 			DefaultLanguage: defaultLanguage,
@@ -372,17 +385,24 @@ func (m *Model) persistRecapPartVariants(
 				zap.Error(err),
 			)
 
-			if len(savedTokens) > 0 && m.ent != nil {
-				_, _ = m.ent.RecapLanguageVariants.
-					Delete().
-					Where(recaplanguagevariants.TokenIn(savedTokens...)).
-					Exec(ctx)
+			if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				m.logError("failed to roll back recap language variants transaction",
+					zap.Int64("chat_id", chatID),
+					zap.Error(rollbackErr),
+				)
 			}
 
 			return false
 		}
+	}
 
-		savedTokens = append(savedTokens, pv.Token)
+	if err := tx.Commit(); err != nil {
+		m.logError("failed to commit recap language variants transaction, falling back to buttonless default recap",
+			zap.Int64("chat_id", chatID),
+			zap.Error(err),
+		)
+
+		return false
 	}
 
 	return true

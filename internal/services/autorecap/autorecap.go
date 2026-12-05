@@ -328,7 +328,7 @@ func (m *AutoRecapService) summarize(chatID int64, options *ent.TelegramChatReca
 	var publicParts, subscriberParts []string
 
 	if tgchat.AutoRecapSendMode(options.AutoRecapSendMode) == tgchat.AutoRecapSendModePublicly {
-		if chatType == telegram.ChatTypeGroup || chatType == telegram.ChatTypeSuperGroup {
+		if chatType.IsGroup() {
 			prepared := m.chathistories.PrepareGroupMultilingualRecap(context.Background(), chathistories.PrepareGroupMultilingualRecapParams{
 				ChatID:          chatID,
 				ChatType:        chatType,

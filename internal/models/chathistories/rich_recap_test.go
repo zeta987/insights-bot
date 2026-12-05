@@ -469,18 +469,18 @@ func TestRecapLanguageCallbackDataValidationAndParsing(t *testing.T) {
 	require.Equal(t, "ab12_cd-34", token)
 	require.Equal(t, i18n.LanguageTraditionalChinese, lang)
 
-	// Exact 64-byte limit: len("rl:") + 55 + len(":") + len("zh-TW") == 64.
-	maxToken := strings.Repeat("t", RecapLanguageCallbackDataMaxBytes-len(RecapLanguageCallbackPrefix)-1-len(i18n.LanguageTraditionalChinese))
+	// Exact 48-byte token limit stays well within Telegram's 64-byte callback_data limit.
+	maxToken := strings.Repeat("t", maxRecapLanguageVariantTokenLen)
 	maxData, err := BuildRecapLanguageCallbackData(maxToken, i18n.LanguageTraditionalChinese)
 	require.NoError(t, err)
-	require.Len(t, maxData, RecapLanguageCallbackDataMaxBytes)
+	require.LessOrEqual(t, len(maxData), RecapLanguageCallbackDataMaxBytes)
 
 	parsedToken, parsedLang, ok := ParseRecapLanguageCallbackData(maxData)
 	require.True(t, ok)
 	require.Equal(t, maxToken, parsedToken)
 	require.Equal(t, i18n.LanguageTraditionalChinese, parsedLang)
 
-	// One byte over the 64-byte limit is rejected by both builder and parser.
+	// One byte over the 48-byte token limit is rejected by both builder and parser.
 	overlongToken := maxToken + "x"
 	_, err = BuildRecapLanguageCallbackData(overlongToken, i18n.LanguageTraditionalChinese)
 	require.Error(t, err)
@@ -488,25 +488,30 @@ func TestRecapLanguageCallbackDataValidationAndParsing(t *testing.T) {
 	require.False(t, ok)
 
 	invalidCases := []struct {
-		token string
-		lang  string
+		id   string
+		lang string
 	}{
-		{token: "", lang: i18n.LanguageEnglish},
-		{token: "   ", lang: i18n.LanguageEnglish},
-		{token: "bad:tok", lang: i18n.LanguageEnglish},
-		{token: "bad tok", lang: i18n.LanguageEnglish},
-		{token: "bad\ntok", lang: i18n.LanguageEnglish},
-		{token: "bad\x00tok", lang: i18n.LanguageEnglish},
-		{token: "oktok", lang: "fr"},
-		{token: "oktok", lang: ""},
+		{id: "", lang: i18n.LanguageEnglish},
+		{id: "   ", lang: i18n.LanguageEnglish},
+		{id: "bad:tok", lang: i18n.LanguageEnglish},
+		{id: "bad tok", lang: i18n.LanguageEnglish},
+		{id: "bad\ntok", lang: i18n.LanguageEnglish},
+		{id: "bad\x00tok", lang: i18n.LanguageEnglish},
+		{id: "bad/tok", lang: i18n.LanguageEnglish},
+		{id: "bad&tok", lang: i18n.LanguageEnglish},
+		{id: "bad<tok>", lang: i18n.LanguageEnglish},
+		{id: `bad"tok`, lang: i18n.LanguageEnglish},
+		{id: "中文tok", lang: i18n.LanguageEnglish},
+		{id: "oktok", lang: "fr"},
+		{id: "oktok", lang: ""},
 	}
 
 	for _, invalid := range invalidCases {
-		_, err := BuildRecapLanguageCallbackData(invalid.token, invalid.lang)
-		require.Error(t, err, "token=%q lang=%q", invalid.token, invalid.lang)
+		_, err := BuildRecapLanguageCallbackData(invalid.id, invalid.lang)
+		require.Error(t, err, "token=%q lang=%q", invalid.id, invalid.lang)
 
-		_, _, ok := ParseRecapLanguageCallbackData(RecapLanguageCallbackPrefix + invalid.token + ":" + invalid.lang)
-		require.False(t, ok, "token=%q lang=%q", invalid.token, invalid.lang)
+		_, _, ok := ParseRecapLanguageCallbackData(RecapLanguageCallbackPrefix + invalid.id + ":" + invalid.lang)
+		require.False(t, ok, "token=%q lang=%q", invalid.id, invalid.lang)
 	}
 
 	_, _, ok = ParseRecapLanguageCallbackData("other:tok:en")
@@ -541,18 +546,20 @@ func TestBuildRecapLanguageButtonRowRendersExactMarkupAndEscapesAttributes(t *te
 	require.NoError(t, err)
 	require.Empty(t, omitted)
 
-	// HTML-sensitive characters in token are escaped inside the data attribute.
-	escapedRow, err := BuildRecapLanguageButtonRow(`tok"1&<x>`, i18n.LanguageEnglish, allThree)
-	require.NoError(t, err)
+	// Non-URL-safe tokens containing HTML-sensitive characters are rejected at build time.
+	_, err = BuildRecapLanguageButtonRow(`tok"1&<x>`, i18n.LanguageEnglish, allThree)
+	require.Error(t, err)
+
+	// formatRichRecapButtonRow still defensively escapes HTML attributes.
 	require.Equal(t,
 		"<tg-button-row align=\"left\">\n"+
 			"<tg-button type=\"callback_data\" data=\"rl:tok&#34;1&amp;&lt;x&gt;:zh-TW\">🔄 繁體中文</tg-button>\n"+
 			"</tg-button-row>",
-		escapedRow,
+		formatRichRecapButtonRow(`rl:tok"1&<x>:zh-TW`, "🔄 繁體中文"),
 	)
 
 	// Invalid or overlong callback data fails cleanly when cycling is active.
-	_, err = BuildRecapLanguageButtonRow(strings.Repeat("z", 60), i18n.LanguageEnglish, allThree)
+	_, err = BuildRecapLanguageButtonRow(strings.Repeat("z", maxRecapLanguageVariantTokenLen+1), i18n.LanguageEnglish, allThree)
 	require.Error(t, err)
 
 	_, err = BuildRecapLanguageButtonRow("ab12cd34", "fr", allThree)
@@ -938,17 +945,13 @@ func TestComposeMultilingualRichRecapPartsBoundsExpandedVariantAndAlignsShrunkVa
 		require.Equal(t, map[string]string{i18n.LanguageEnglish: partVariants[0].DefaultMessage}, partVariants[0].Variants)
 	})
 
-	t.Run("repacks safely when HTML-escaped per-part token exceeds default button estimate", func(t *testing.T) {
+	t.Run("accepts max-length URL-safe per-part tokens and rejects malformed tokens", func(t *testing.T) {
 		allThree := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}
-		// 50 double-quote characters fit within 64 raw bytes (`rl:` + 50 + `:zh-TW` = 59 bytes),
-		// but HTML-escaping expands each `"` to `&#34;` (+200 bytes beyond unescaped estimate).
-		escapedToken := strings.Repeat(`"`, 50)
-		row, err := BuildRecapLanguageButtonRow(escapedToken, i18n.LanguageEnglish, allThree)
+		maxToken := strings.Repeat("A", maxRecapLanguageVariantTokenLen)
+		row, err := BuildRecapLanguageButtonRow(maxToken, i18n.LanguageEnglish, allThree)
 		require.NoError(t, err)
-		require.Greater(t, len(row), maxUnescapedButtonRowBytes(i18n.LanguageTraditionalChinese))
 
 		detailFoldSize := len(richRecapFold(richRecapDetailedFoldLabel, ""))
-		// Fit inside default unescaped budget, but overflow once escaped row is attached.
 		detailLen := RichMessageByteLimit - detailFoldSize - len("\n\n") - maxUnescapedButtonRowBytes(i18n.LanguageTraditionalChinese)
 		parts, err := ComposeRichRecapMessagesWithLanguageButton(
 			RichRecapSummary{},
@@ -957,21 +960,32 @@ func TestComposeMultilingualRichRecapPartsBoundsExpandedVariantAndAlignsShrunkVa
 				CurrentLanguage:    i18n.LanguageEnglish,
 				AvailableLanguages: allThree,
 				TokenForPart: func(int) (string, error) {
-					return escapedToken, nil
+					return maxToken, nil
 				},
 			},
 		)
 		require.NoError(t, err)
-		require.Len(t, parts, 2)
+		require.Len(t, parts, 1)
 		requireValidRichRecapMessages(t, parts)
+		require.True(t, strings.HasSuffix(parts[0], "\n\n"+row))
 
-		for idx, part := range parts {
-			require.True(t, strings.HasSuffix(part, "\n\n"+row), "part %d", idx)
-			require.NotEmpty(t, RichMarkdownToPlainText(part))
+		for _, badToken := range []string{`tok"1&<x>`, "bad/token", "中文token", strings.Repeat("a", maxRecapLanguageVariantTokenLen+1)} {
+			_, err = ComposeRichRecapMessagesWithLanguageButton(
+				RichRecapSummary{intro: "# Recap"},
+				nil,
+				RichRecapLanguageButtonConfig{
+					CurrentLanguage:    i18n.LanguageEnglish,
+					AvailableLanguages: allThree,
+					TokenForPart: func(int) (string, error) {
+						return badToken, nil
+					},
+				},
+			)
+			require.Error(t, err, "badToken=%q", badToken)
 		}
 	})
 
-	t.Run("bounds oversized condensed fold and pads tiny variants cleanly", func(t *testing.T) {
+	t.Run("bounds oversized condensed fold and splits short variants without duplicating", func(t *testing.T) {
 		allTwo := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}
 
 		oversizedCondensed := RichRecapSummary{
@@ -986,16 +1000,115 @@ func TestComposeMultilingualRichRecapPartsBoundsExpandedVariantAndAlignsShrunkVa
 		require.Contains(t, bounded[0], `data="rl:tok_c:en">🔄 English</tg-button>`)
 		require.NotEmpty(t, RichMarkdownToPlainText(bounded[0]))
 
-		tinySummary := RichRecapSummary{intro: "Hi"}
-		padded, err := ComposeRichRecapMessagesAligned(tinySummary, nil, 2, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1"})
+		shortSummary := RichRecapSummary{intro: "Hi there"}
+		aligned, err := ComposeRichRecapMessagesAligned(shortSummary, nil, 2, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1"})
 		require.NoError(t, err)
-		require.Len(t, padded, 2)
-		requireValidRichRecapMessages(t, padded)
-		require.Contains(t, padded[0], `data="rl:tok_0:zh-TW">🔄 繁體中文</tg-button>`)
-		require.Contains(t, padded[1], `data="rl:tok_1:zh-TW">🔄 繁體中文</tg-button>`)
+		require.Len(t, aligned, 2)
+		requireValidRichRecapMessages(t, aligned)
+		require.Contains(t, aligned[0], `data="rl:tok_0:zh-TW">🔄 繁體中文</tg-button>`)
+		require.Contains(t, aligned[1], `data="rl:tok_1:zh-TW">🔄 繁體中文</tg-button>`)
+		require.NotEqual(t, RichMarkdownToPlainText(aligned[0]), RichMarkdownToPlainText(aligned[1]))
+		require.Equal(t, "Hi", RichMarkdownToPlainText(aligned[0]))
+		require.Equal(t, "there", RichMarkdownToPlainText(aligned[1]))
+	})
+}
 
-		for _, part := range padded {
-			require.Equal(t, "Hi", RichMarkdownToPlainText(part))
+func TestComposeRichRecapMessagesAlignedAvoidsShrinkExpandAndTrailingDuplication(t *testing.T) {
+	allTwo := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}
+
+	t.Run("shrink overshoot expands shrunk inputs into distinct parts instead of duplicating", func(t *testing.T) {
+		summary := RichRecapSummary{
+			intro:     "# Chat recap",
+			condensed: "Brief",
+			modelInfo: "- Condensed summary: m1",
+		}
+		// Total exceeds 2*RichMessageByteLimit (~3 parts), while binary-search truncation
+		// snaps back before the protected span to "Line 1.\n\nLine 2." (1 part < targetParts=2).
+		overshootDetailed := "Line 1.\n\nLine 2.\n\n**" + strings.Repeat("x", 59450) + "**"
+
+		parts, err := ComposeRichRecapMessagesAligned(summary, []string{overshootDetailed}, 2, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1"})
+		require.NoError(t, err)
+		require.Len(t, parts, 2)
+		requireValidRichRecapMessages(t, parts)
+
+		plain0 := RichMarkdownToPlainText(parts[0])
+		plain1 := RichMarkdownToPlainText(parts[1])
+
+		require.NotEmpty(t, plain0)
+		require.NotEmpty(t, plain1)
+		require.NotEqual(t, plain0, plain1, "trailing part must never be a verbatim duplicate")
+
+		combined := plain0 + "\n" + plain1
+		require.Contains(t, combined, "Line 1.")
+		require.Contains(t, combined, "Line 2.")
+		require.Contains(t, parts[0], `data="rl:tok_0:zh-TW"`)
+		require.Contains(t, parts[1], `data="rl:tok_1:zh-TW"`)
+	})
+
+	t.Run("short multi-section variant below minPackerLimit splits structurally without duplicating", func(t *testing.T) {
+		summary := RichRecapSummary{
+			intro:     "# Recap",
+			condensed: "Short summary.",
+		}
+		detailed := []string{"Point A [1](https://t.me/c/123/1)\n\nPoint B [2](https://t.me/c/123/2)"}
+
+		parts, err := ComposeRichRecapMessagesAligned(summary, detailed, 3, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1", "tok_2"})
+		require.NoError(t, err)
+		require.Len(t, parts, 3)
+		requireValidRichRecapMessages(t, parts)
+
+		plains := make([]string, len(parts))
+		for idx, part := range parts {
+			plains[idx] = RichMarkdownToPlainText(part)
+			require.NotEmpty(t, plains[idx], "part %d must have visible text", idx)
+			require.Contains(t, part, fmt.Sprintf(`data="rl:tok_%d:zh-TW"`, idx))
+		}
+
+		require.NotEqual(t, plains[0], plains[1])
+		require.NotEqual(t, plains[1], plains[2])
+		require.NotEqual(t, plains[0], plains[2])
+
+		joinedMarkdown := strings.Join(parts, "\n")
+		require.Contains(t, joinedMarkdown, "[1](https://t.me/c/123/1)")
+		require.Contains(t, joinedMarkdown, "[2](https://t.me/c/123/2)")
+	})
+
+	t.Run("single-line variant with protected links splits cleanly without breaking links or duplicating", func(t *testing.T) {
+		summary := RichRecapSummary{intro: "# Recap"}
+		detailed := []string{"Alpha [1](https://t.me/c/123/10) beta [2](https://t.me/c/123/20)"}
+
+		parts, err := ComposeRichRecapMessagesAligned(summary, detailed, 3, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1", "tok_2"})
+		require.NoError(t, err)
+		require.Len(t, parts, 3)
+		requireValidRichRecapMessages(t, parts)
+
+		seen := make(map[string]struct{}, len(parts))
+
+		for idx, part := range parts {
+			plain := RichMarkdownToPlainText(part)
+			require.NotEmpty(t, plain)
+			_, dup := seen[plain]
+			require.False(t, dup, "part %d duplicated another part verbatim", idx)
+			seen[plain] = struct{}{}
+		}
+
+		joinedMarkdown := strings.Join(parts, "\n")
+		require.Contains(t, joinedMarkdown, "[1](https://t.me/c/123/10)")
+		require.Contains(t, joinedMarkdown, "[2](https://t.me/c/123/20)")
+	})
+
+	t.Run("indivisible single-unit variant returns error instead of duplicating trailing part", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			summary RichRecapSummary
+		}{
+			{name: "single rune", summary: RichRecapSummary{intro: "X"}},
+			{name: "single indivisible link", summary: RichRecapSummary{intro: "[1](https://t.me/c/123/10)"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := ComposeRichRecapMessagesAligned(tc.summary, nil, 2, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1"})
+				require.Error(t, err)
+			})
 		}
 	})
 }

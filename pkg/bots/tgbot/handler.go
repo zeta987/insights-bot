@@ -121,13 +121,11 @@ func logExceptionError(ctx *Context, e ExceptionError) {
 
 func processCallbackQueryOnlyError(ctx *Context, err error) Response {
 	cbq := ctx.Update.CallbackQuery
-	if cbq == nil || cbq.ID == "" {
-		return nil
-	}
+	hasCallbackID := cbq != nil && cbq.ID != ""
 
 	switch v := err.(type) {
 	case MessageError:
-		if v.message == "" {
+		if v.message == "" || !hasCallbackID {
 			return nil
 		}
 
@@ -136,6 +134,10 @@ func processCallbackQueryOnlyError(ctx *Context, err error) Response {
 		return NewCallbackQueryAlertResponse(cbq.ID, callbackAnswerText(v.message))
 	case ExceptionError:
 		logExceptionError(ctx, v)
+
+		if !hasCallbackID {
+			return nil
+		}
 
 		message := v.message
 		if message == "" {
@@ -155,6 +157,10 @@ func processCallbackQueryOnlyError(ctx *Context, err error) Response {
 				zap.Int("update_id", ctx.Update.UpdateID),
 				zap.Int64("ephemeral_message_id", ctx.CallbackEphemeralMessageID()),
 			)
+		}
+
+		if !hasCallbackID {
+			return nil
 		}
 
 		ctx.Abort()

@@ -174,6 +174,92 @@ func validateRecapTranslationRequest(req RecapTranslationRequest) (string, error
 	return targetGuidance, nil
 }
 
+type translationFallbackRun[T any] struct {
+	client          *OpenAIClient
+	genTrace        *GenerationModelExecutionTrace
+	usageOperation  string
+	backups         []string
+	callPrimary     func() (T, string, openai.Usage, error)
+	callBackup      func(idx int, model string) (T, string, openai.Usage, error)
+	onPrimaryFailed func(err error)
+	onBackupFailed  func(model string, err error)
+}
+
+func executeTranslationWithFallback[T any](ctx context.Context, run translationFallbackRun[T]) (T, error) {
+	var zero T
+
+	result, usedModel, usage, primaryErr := run.callPrimary()
+	if primaryErr == nil {
+		if run.genTrace != nil {
+			run.genTrace.PrimaryUsedModel = usedModel
+		}
+
+		run.client.recordTranslationTokenUsage(ctx, run.usageOperation, usedModel, usage)
+
+		return result, nil
+	}
+
+	if run.genTrace != nil {
+		run.genTrace.PrimaryFailed = true
+		run.genTrace.PrimaryFailureReason = primaryErr.Error()
+	}
+
+	if ctx.Err() != nil || !shouldFallbackByError(primaryErr) || len(run.backups) == 0 {
+		return zero, primaryErr
+	}
+
+	if run.genTrace != nil {
+		run.genTrace.BackupUsed = true
+	}
+
+	if run.onPrimaryFailed != nil {
+		run.onPrimaryFailed(primaryErr)
+	}
+
+	lastErr := primaryErr
+
+	for idx, backupModel := range run.backups {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+
+			break
+		}
+
+		backupResult, backupUsedModel, backupUsage, backupErr := run.callBackup(idx, backupModel)
+		if backupErr != nil {
+			lastErr = backupErr
+			if run.genTrace != nil {
+				run.genTrace.BackupFailureReason = backupErr.Error()
+			}
+
+			if run.onBackupFailed != nil {
+				run.onBackupFailed(backupModel, backupErr)
+			}
+
+			continue
+		}
+
+		if run.genTrace != nil {
+			run.genTrace.PrimaryUsedModel = ""
+			run.genTrace.BackupRequestedModel = backupModel
+			run.genTrace.BackupUsedModel = backupUsedModel
+			run.genTrace.BackupSucceeded = true
+			run.genTrace.BackupFailureReason = ""
+		}
+
+		run.client.recordTranslationTokenUsage(ctx, run.usageOperation, backupUsedModel, backupUsage)
+
+		return backupResult, nil
+	}
+
+	if run.genTrace != nil {
+		run.genTrace.BackupSucceeded = false
+		run.genTrace.BackupFailureReason = lastErr.Error()
+	}
+
+	return zero, lastErr
+}
+
 func (c *OpenAIClient) generateRecapTranslation(
 	ctx context.Context,
 	req RecapTranslationRequest,
@@ -204,87 +290,38 @@ func (c *OpenAIClient) generateRecapTranslation(
 
 	primaryModel := c.recapTranslationModel()
 
-	draft, usedModel, usage, primaryErr := c.callTranslationGenerationOnce(ctx, primaryModel, messages, "translate_recap_primary")
-	if primaryErr == nil {
-		if trace != nil {
-			trace.Generation.PrimaryUsedModel = usedModel
-		}
-
-		c.recordTranslationTokenUsage(ctx, "Translate Recap", usedModel, usage)
-
-		return draft, nil
-	}
-
+	var genTrace *GenerationModelExecutionTrace
 	if trace != nil {
-		trace.Generation.PrimaryFailed = true
-		trace.Generation.PrimaryFailureReason = primaryErr.Error()
+		genTrace = &trace.Generation
 	}
 
-	backups := c.recapTranslationBackupModels()
-	if ctx.Err() != nil || !shouldFallbackByError(primaryErr) || len(backups) == 0 {
-		return recapTranslationPayload{}, primaryErr
-	}
-
-	if trace != nil {
-		trace.Generation.BackupUsed = true
-	}
-
-	c.logWarn("primary translation model failed, switching to backup models",
-		zap.String("primary_model", primaryModel),
-		zap.String("backup_models", c.recapTranslationModelBackup),
-		zap.String("target_language", req.TargetLanguage),
-		zap.Error(primaryErr),
-	)
-
-	lastErr := primaryErr
-
-	for idx, backupModel := range backups {
-		if ctx.Err() != nil {
-			lastErr = ctx.Err()
-
-			break
-		}
-
-		backupDraft, backupUsedModel, backupUsage, backupErr := c.callTranslationGenerationOnce(
-			ctx,
-			backupModel,
-			messages,
-			fmt.Sprintf("translate_recap_backup_%d", idx+1),
-		)
-		if backupErr != nil {
-			lastErr = backupErr
-			if trace != nil {
-				trace.Generation.BackupFailureReason = backupErr.Error()
-			}
-
+	return executeTranslationWithFallback(ctx, translationFallbackRun[recapTranslationPayload]{
+		client:         c,
+		genTrace:       genTrace,
+		usageOperation: "Translate Recap",
+		backups:        c.recapTranslationBackupModels(),
+		callPrimary: func() (recapTranslationPayload, string, openai.Usage, error) {
+			return c.callTranslationGenerationOnce(ctx, primaryModel, messages, "translate_recap_primary")
+		},
+		callBackup: func(idx int, backupModel string) (recapTranslationPayload, string, openai.Usage, error) {
+			return c.callTranslationGenerationOnce(ctx, backupModel, messages, fmt.Sprintf("translate_recap_backup_%d", idx+1))
+		},
+		onPrimaryFailed: func(primaryErr error) {
+			c.logWarn("primary translation model failed, switching to backup models",
+				zap.String("primary_model", primaryModel),
+				zap.String("backup_models", c.recapTranslationModelBackup),
+				zap.String("target_language", req.TargetLanguage),
+				zap.Error(primaryErr),
+			)
+		},
+		onBackupFailed: func(backupModel string, backupErr error) {
 			c.logWarn("backup translation model failed",
 				zap.String("backup_model", backupModel),
 				zap.String("target_language", req.TargetLanguage),
 				zap.Error(backupErr),
 			)
-
-			continue
-		}
-
-		if trace != nil {
-			trace.Generation.PrimaryUsedModel = ""
-			trace.Generation.BackupRequestedModel = backupModel
-			trace.Generation.BackupUsedModel = backupUsedModel
-			trace.Generation.BackupSucceeded = true
-			trace.Generation.BackupFailureReason = ""
-		}
-
-		c.recordTranslationTokenUsage(ctx, "Translate Recap", backupUsedModel, backupUsage)
-
-		return backupDraft, nil
-	}
-
-	if trace != nil {
-		trace.Generation.BackupSucceeded = false
-		trace.Generation.BackupFailureReason = lastErr.Error()
-	}
-
-	return recapTranslationPayload{}, lastErr
+		},
+	})
 }
 
 func (c *OpenAIClient) callTranslationCompletion(
@@ -423,107 +460,58 @@ func (c *OpenAIClient) verifyRecapTranslationWithCheckModel(
 		false,
 	)
 
-	var (
-		verified       *RecapTranslationResult
-		checkUsedModel string
-		checkUsage     openai.Usage
-		primaryErr     error
-	)
-
-	if c.forceCheckModelFailure {
-		primaryErr = errors.New("check model forced failure via env switch")
-
-		c.logWarn("translation check model forced to fail for local validation",
-			zap.String("check_model", c.checkModelName),
-			zap.String("target_language", req.TargetLanguage),
-		)
-	} else {
-		verified, checkUsedModel, checkUsage, primaryErr = c.callTranslationCheckOnce(
-			ctx,
-			c.checkModelName,
-			messages,
-			req,
-			"check_model_translation_primary",
-		)
-	}
-
-	if primaryErr == nil {
-		if checkTrace != nil {
-			checkTrace.Generation.PrimaryUsedModel = checkUsedModel
-			checkTrace.Succeeded = true
-			checkTrace.FailureReason = ""
-		}
-
-		c.recordTranslationTokenUsage(ctx, "Check Recap Translation", checkUsedModel, checkUsage)
-
-		return verified, nil
-	}
-
+	var checkGenTrace *GenerationModelExecutionTrace
 	if checkTrace != nil {
-		checkTrace.Generation.PrimaryFailed = true
-		checkTrace.Generation.PrimaryFailureReason = primaryErr.Error()
+		checkGenTrace = &checkTrace.Generation
 	}
 
-	backupModels := c.checkBackupModels()
-	if ctx.Err() != nil || !shouldFallbackByError(primaryErr) || len(backupModels) == 0 {
-		if checkTrace != nil {
-			checkTrace.FailureReason = primaryErr.Error()
-		}
+	verified, checkErr := executeTranslationWithFallback(ctx, translationFallbackRun[*RecapTranslationResult]{
+		client:         c,
+		genTrace:       checkGenTrace,
+		usageOperation: "Check Recap Translation",
+		backups:        c.checkBackupModels(),
+		callPrimary: func() (*RecapTranslationResult, string, openai.Usage, error) {
+			if c.forceCheckModelFailure {
+				c.logWarn("translation check model forced to fail for local validation",
+					zap.String("check_model", c.checkModelName),
+					zap.String("target_language", req.TargetLanguage),
+				)
 
-		return nil, fmt.Errorf("recap translation check failed: %w", primaryErr)
-	}
-
-	if checkTrace != nil {
-		checkTrace.Generation.BackupUsed = true
-	}
-
-	lastErr := primaryErr
-
-	for idx, backupModel := range backupModels {
-		if ctx.Err() != nil {
-			lastErr = ctx.Err()
-
-			break
-		}
-
-		backupResult, backupUsedModel, backupUsage, backupErr := c.callTranslationCheckOnce(
-			ctx,
-			backupModel,
-			messages,
-			req,
-			fmt.Sprintf("check_model_translation_backup_%d", idx+1),
-		)
-		if backupErr != nil {
-			lastErr = backupErr
-			if checkTrace != nil {
-				checkTrace.Generation.BackupFailureReason = backupErr.Error()
+				return nil, "", openai.Usage{}, errors.New("check model forced failure via env switch")
 			}
 
-			continue
-		}
-
+			return c.callTranslationCheckOnce(
+				ctx,
+				c.checkModelName,
+				messages,
+				req,
+				"check_model_translation_primary",
+			)
+		},
+		callBackup: func(idx int, backupModel string) (*RecapTranslationResult, string, openai.Usage, error) {
+			return c.callTranslationCheckOnce(
+				ctx,
+				backupModel,
+				messages,
+				req,
+				fmt.Sprintf("check_model_translation_backup_%d", idx+1),
+			)
+		},
+	})
+	if checkErr != nil {
 		if checkTrace != nil {
-			checkTrace.Generation.PrimaryUsedModel = ""
-			checkTrace.Generation.BackupRequestedModel = backupModel
-			checkTrace.Generation.BackupUsedModel = backupUsedModel
-			checkTrace.Generation.BackupSucceeded = true
-			checkTrace.Generation.BackupFailureReason = ""
-			checkTrace.Succeeded = true
-			checkTrace.FailureReason = ""
+			checkTrace.FailureReason = checkErr.Error()
 		}
 
-		c.recordTranslationTokenUsage(ctx, "Check Recap Translation", backupUsedModel, backupUsage)
-
-		return backupResult, nil
+		return nil, fmt.Errorf("recap translation check failed: %w", checkErr)
 	}
 
 	if checkTrace != nil {
-		checkTrace.Generation.BackupSucceeded = false
-		checkTrace.Generation.BackupFailureReason = lastErr.Error()
-		checkTrace.FailureReason = lastErr.Error()
+		checkTrace.Succeeded = true
+		checkTrace.FailureReason = ""
 	}
 
-	return nil, fmt.Errorf("recap translation check failed: %w", lastErr)
+	return verified, nil
 }
 
 func (c *OpenAIClient) callTranslationCheckOnce(

@@ -354,6 +354,24 @@ func TestRecapLanguageSwitchErrorCasesAlertWithoutPublicLeakOrMessageOverwrite(t
 			wantKey:       "modules.telegram.recap.languageSwitch.unavailable",
 		},
 		{
+			name:          "non-URL-safe token characters rejected before DB lookup",
+			callbackData:  "rl:bad/tok&<x>:zh-TW",
+			groupLanguage: i18n.LanguageEnglish,
+			wantKey:       "modules.telegram.recap.languageSwitch.unavailable",
+		},
+		{
+			name:          "non-ASCII token rejected before DB lookup",
+			callbackData:  "rl:中文tok:en",
+			groupLanguage: i18n.LanguageEnglish,
+			wantKey:       "modules.telegram.recap.languageSwitch.unavailable",
+		},
+		{
+			name:          "overlong 49-byte token rejected before DB lookup",
+			callbackData:  "rl:" + strings.Repeat("a", 49) + ":en",
+			groupLanguage: i18n.LanguageEnglish,
+			wantKey:       "modules.telegram.recap.languageSwitch.unavailable",
+		},
+		{
 			name:          "token belonging to another chat is rejected",
 			callbackData:  "rl:" + otherToken + ":zh-TW",
 			groupLanguage: i18n.LanguageSimplifiedChinese,
@@ -396,6 +414,35 @@ func TestRecapLanguageSwitchErrorCasesAlertWithoutPublicLeakOrMessageOverwrite(t
 			assert.Equal(t, c.T(tt.wantKey), calls[0].values.Get("text"))
 		})
 	}
+
+	t.Run("malformed tokens are rejected before touching datastore", func(t *testing.T) {
+		noDBHandler := &CallbackQueryHandler{
+			logger:        testLogger,
+			chatHistories: nil,
+		}
+
+		for _, payload := range []string{
+			"rl:bad/tok&<x>:zh-TW",
+			"rl:中文tok:en",
+			"rl:" + strings.Repeat("a", 49) + ":en",
+		} {
+			msg := &tgbotapi.Message{
+				MessageID: 701,
+				Chat:      &tgbotapi.Chat{ID: groupChatID, Type: string(telegram.ChatTypeSuperGroup), Title: "Squad"},
+			}
+			c, fake := newFakeTelegramContext(t, msg)
+			c.Update.CallbackQuery.Data = payload
+			c.SetLanguageResolver(func(int64) string { return i18n.LanguageEnglish })
+
+			_, handleErr := tgbot.NewHandler(noDBHandler.handleCallbackQueryRecapLanguageSwitch).Handle(c)
+			require.NoError(t, handleErr)
+
+			require.Equal(t, []string{"answerCallbackQuery"}, fake.methods())
+			calls := fake.recorded()
+			assert.Equal(t, "true", calls[0].values.Get("show_alert"))
+			assert.Equal(t, c.T("modules.telegram.recap.languageSwitch.unavailable"), calls[0].values.Get("text"), "payload=%q must fail parse before hitting chatHistories", payload)
+		}
+	})
 
 	t.Run("ephemeral Telegram API failure alerts without editing or posting publicly", func(t *testing.T) {
 		for _, mode := range []struct {
@@ -1053,6 +1100,119 @@ func TestManualGroupRecapPreTranslatesAndCyclesEndToEnd(t *testing.T) {
 		require.True(t, found)
 		assert.Len(t, loaded.Variants, 2)
 		assert.NotContains(t, loaded.Variants, i18n.LanguageTraditionalChinese)
+	})
+
+	t.Run("empty ChatTitle localizes untitled heading per variant across en, zh-TW, and zh-CN", func(t *testing.T) {
+		groupChatID := -1000000000000 - (xo.RandomInt64() & 0x7fffffff)
+
+		openAI := &openaimock.MockClient{}
+		openAI.GetModelNameReturns("recap-primary")
+		openAI.GetSarcasticCondensedModelNameReturns("condensed-primary")
+		openAI.GetRecapTranslationModelNameReturns("gemini-3.5-flash-lite")
+		openAI.SplitContentBasedByTokenLimitationsStub = func(content string, _ int) []string { return []string{content} }
+		openAI.SummarizeChatHistoriesReturns(&goopenai.ChatCompletionResponse{
+			Model:   "recap-primary",
+			Choices: []goopenai.ChatCompletionChoice{{Message: goopenai.ChatCompletionMessage{Content: "## Topic\n\n- Discussed roadmap {{tg-ref:1}}"}}},
+		}, nil)
+		openAI.SarcasticCondenseReturns("**Overview**: Roadmap aligned.", nil)
+		openAI.TranslateRecapStub = func(_ context.Context, req openai.RecapTranslationRequest) (*openai.RecapTranslationResult, error) {
+			switch req.TargetLanguage {
+			case i18n.LanguageTraditionalChinese:
+				return &openai.RecapTranslationResult{
+					TargetLanguage: req.TargetLanguage,
+					Condensed:      "**總覽**：路線圖達成共識。",
+					DetailedParts:  []string{"## 主題\n\n- 討論路線圖 {{tg-ref:1}}"},
+				}, nil
+			case i18n.LanguageSimplifiedChinese:
+				return &openai.RecapTranslationResult{
+					TargetLanguage: req.TargetLanguage,
+					Condensed:      "**总览**：路线图达成共识。",
+					DetailedParts:  []string{"## 主题\n\n- 讨论路线图 {{tg-ref:1}}"},
+				}, nil
+			default:
+				return nil, fmt.Errorf("unexpected target language %q", req.TargetLanguage)
+			}
+		}
+
+		chatHistoriesModel, entClient, _, testLogger := newManualRecapTestEnv(t, openAI)
+
+		t.Cleanup(func() {
+			_ = chatHistoriesModel.DeleteAllChatHistoriesByChatID(groupChatID)
+			_ = chatHistoriesModel.DeleteAllRecapLanguageVariantsByChatID(groupChatID)
+			_, _ = entClient.LogChatHistoriesRecap.Delete().Where(logchathistoriesrecap.ChatID(groupChatID)).Exec(context.Background())
+		})
+
+		seedGroupMessages(t, chatHistoriesModel, groupChatID, "")
+
+		var deliveredMarkdown string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			method := path.Base(r.URL.Path)
+
+			w.Header().Set("Content-Type", "application/json")
+			if method == "sendRichMessage" {
+				var rich struct {
+					Markdown string `json:"markdown"`
+				}
+				_ = json.Unmarshal([]byte(r.PostForm.Get("rich_message")), &rich)
+				deliveredMarkdown = rich.Markdown
+				_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":701,"chat":{"id":%d,"type":"supergroup"}}}`, groupChatID)
+
+				return
+			}
+
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		}))
+		t.Cleanup(server.Close)
+
+		botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+		botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+
+		handlerLogger, err := logger.NewLogger(zap.WarnLevel, "manual-untitled-test", "", nil)
+		require.NoError(t, err)
+
+		callbackMsg := &tgbotapi.Message{
+			MessageID: 9,
+			Chat:      &tgbotapi.Chat{ID: groupChatID, Type: string(telegram.ChatTypeSuperGroup)},
+		}
+		selectCtx := tgbot.NewContext(botAPI, tgbotapi.Update{
+			CallbackQuery: &tgbotapi.CallbackQuery{
+				ID:      "select-untitled",
+				From:    &tgbotapi.User{ID: 42, FirstName: "Alice"},
+				Message: callbackMsg,
+			},
+		}, handlerLogger, newTestLocalizer(t), nil)
+		selectCtx.SetLanguageResolver(func(int64) string { return i18n.LanguageEnglish })
+
+		cbHandler := &CallbackQueryHandler{
+			logger:        testLogger,
+			chatHistories: chatHistoriesModel,
+		}
+
+		_, err = cbHandler.executeSelectHoursRecap(selectCtx, recap.SelectHourCallbackQueryData{
+			ChatID:    groupChatID,
+			ChatTitle: "",
+			Hour:      1,
+			RecapMode: tgchat.AutoRecapSendModePublicly,
+		}, callbackMsg.MessageID, nil)
+		require.NoError(t, err)
+
+		m := recapButtonCallbackDataPattern.FindStringSubmatch(deliveredMarkdown)
+		require.Len(t, m, 2)
+		tok, _, ok := chathistories.ParseRecapLanguageCallbackData(m[1])
+		require.True(t, ok)
+
+		loaded, found, err := chatHistoriesModel.FindRecapLanguageVariantsByToken(context.Background(), tok)
+		require.NoError(t, err)
+		require.True(t, found)
+
+		assert.True(t, strings.HasPrefix(loaded.Variants[i18n.LanguageEnglish], "# Chat recap\n"), loaded.Variants[i18n.LanguageEnglish])
+		assert.True(t, strings.HasPrefix(loaded.Variants[i18n.LanguageTraditionalChinese], "# 聊天回顧\n"), loaded.Variants[i18n.LanguageTraditionalChinese])
+		assert.True(t, strings.HasPrefix(loaded.Variants[i18n.LanguageSimplifiedChinese], "# 聊天回顾\n"), loaded.Variants[i18n.LanguageSimplifiedChinese])
+
+		for lang, md := range loaded.Variants {
+			assert.NotContains(t, md, "Current chat", "lang=%s must not freeze default-language currentChat fallback", lang)
+		}
 	})
 }
 

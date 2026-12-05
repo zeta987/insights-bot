@@ -14,9 +14,12 @@ import (
 
 	"github.com/nekomeowww/insights-bot/ent"
 	"github.com/nekomeowww/insights-bot/ent/recaplanguagevariants"
+	"github.com/nekomeowww/insights-bot/internal/configs"
+	"github.com/nekomeowww/insights-bot/internal/datastore"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai/openaimock"
 	"github.com/nekomeowww/insights-bot/pkg/i18n"
+	"github.com/nekomeowww/insights-bot/pkg/tutils"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
@@ -457,4 +460,169 @@ func TestPrepareGroupMultilingualRecapSupportsNonEnglishDefaultAndBasicGroups(t 
 	assert.Contains(t, loaded.Variants[i18n.LanguageEnglish], "Message links are not available for basic groups yet")
 	assert.Contains(t, loaded.Variants[i18n.LanguageTraditionalChinese], "一般群組暫時無法提供原訊息連結")
 	assert.Contains(t, loaded.Variants[i18n.LanguageSimplifiedChinese], "普通群组来源暂时不显示原消息引用")
+}
+
+func TestPrepareGroupMultilingualRecapRollsBackAllPartsAtomicallyOnPersistenceFailure(t *testing.T) {
+	localizer := testRecapLocale(t, i18n.LanguageEnglish).I18n
+
+	largeEnglish := "## Huge Discussion\n\n" + strings.Repeat("- Long detailed note about architecture and deployment trade-offs for transactional persistence {{tg-ref:1}}\n", 360)
+	largeTW := "## 深度討論\n\n" + strings.Repeat("- 關於架構設計與部署取捨的詳細說明，用來驗證交易原子性與回滾機制 {{tg-ref:1}}\n", 360)
+	largeCN := "## 深度讨论\n\n" + strings.Repeat("- 关于架构设计与部署取舍的详细说明，用来验证事务原子性与回滚机制 {{tg-ref:1}}\n", 360)
+
+	newMultiPartOpenAIMock := func() *openaimock.MockClient {
+		openAI := &openaimock.MockClient{}
+		openAI.GetRecapTranslationModelNameReturns("gemini-3.5-flash-lite")
+		openAI.TranslateRecapStub = func(_ context.Context, req openai.RecapTranslationRequest) (*openai.RecapTranslationResult, error) {
+			switch req.TargetLanguage {
+			case i18n.LanguageTraditionalChinese:
+				return &openai.RecapTranslationResult{TargetLanguage: req.TargetLanguage, Condensed: "長篇總結", DetailedParts: []string{largeTW}}, nil
+			case i18n.LanguageSimplifiedChinese:
+				return &openai.RecapTranslationResult{TargetLanguage: req.TargetLanguage, Condensed: "长篇总结", DetailedParts: []string{largeCN}}, nil
+			default:
+				return nil, fmt.Errorf("unexpected lang %q", req.TargetLanguage)
+			}
+		}
+
+		return openAI
+	}
+
+	newIsolatedEnt := func(t *testing.T) *datastore.Ent {
+		t.Helper()
+
+		testEnt, err := datastore.NewEnt()(datastore.NewEntParams{
+			Lifecycle: tutils.NewEmtpyLifecycle(),
+			Configs:   configs.NewTestConfig()(),
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = testEnt.Close()
+		})
+
+		return testEnt
+	}
+
+	t.Run("rolls back first part when context is canceled before second part insert", func(t *testing.T) {
+		chatID := newVariantTestChatID(t)
+		testEnt := newIsolatedEnt(t)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var (
+			mu       sync.Mutex
+			attempts int
+		)
+
+		testEnt.RecapLanguageVariants.Use(func(next ent.Mutator) ent.Mutator {
+			return ent.MutateFunc(func(mCtx context.Context, m ent.Mutation) (ent.Value, error) {
+				if !m.Op().Is(ent.OpCreate) {
+					return next.Mutate(mCtx, m)
+				}
+
+				mu.Lock()
+				attempts++
+				attempt := attempts
+				mu.Unlock()
+
+				val, err := next.Mutate(mCtx, m)
+				if attempt == 1 && err == nil {
+					cancel()
+				}
+
+				return val, err
+			})
+		})
+
+		testModel := &Model{logger: model.logger, ent: testEnt, openAI: newMultiPartOpenAIMock()}
+		prepared := testModel.PrepareGroupMultilingualRecap(ctx, PrepareGroupMultilingualRecapParams{
+			ChatID:            chatID,
+			ChatType:          telegram.ChatTypeSuperGroup,
+			DefaultLanguage:   i18n.LanguageEnglish,
+			I18n:              localizer,
+			SummaryTemplate:   RichRecapSummaryConfig{Title: "Tx Cancel Group", Hours: 24, Automatic: true},
+			CondensedSummary:  "Long recap overview.",
+			DetailedSummaries: []string{largeEnglish},
+			VirtualToReal:     map[int64]int64{1: 303},
+		})
+
+		mu.Lock()
+		gotAttempts := attempts
+		mu.Unlock()
+
+		require.GreaterOrEqual(t, gotAttempts, 1, "first part insert should have executed")
+		require.GreaterOrEqual(t, len(prepared.Parts), 2)
+		assert.Empty(t, prepared.PartVariants)
+		assert.Equal(t, []string{i18n.LanguageEnglish}, prepared.AvailableLanguages)
+
+		for idx, part := range prepared.Parts {
+			assert.NotContains(t, part, "<tg-button-row", "part %d must not carry dead button", idx)
+		}
+
+		assert.Zero(t, countSavedVariantRows(t, chatID), "canceled context must roll back earlier parts with zero orphaned rows")
+	})
+
+	t.Run("keeps multi-part inserts isolated inside a transaction and rolls back on later error", func(t *testing.T) {
+		chatID := newVariantTestChatID(t)
+		testEnt := newIsolatedEnt(t)
+
+		var (
+			mu                  sync.Mutex
+			attempts            int
+			visibleDuringSecond = -1
+		)
+
+		testEnt.RecapLanguageVariants.Use(func(next ent.Mutator) ent.Mutator {
+			return ent.MutateFunc(func(mCtx context.Context, m ent.Mutation) (ent.Value, error) {
+				if !m.Op().Is(ent.OpCreate) {
+					return next.Mutate(mCtx, m)
+				}
+
+				mu.Lock()
+				attempts++
+				attempt := attempts
+				mu.Unlock()
+
+				if attempt == 2 {
+					visible := countSavedVariantRows(t, chatID)
+
+					mu.Lock()
+					visibleDuringSecond = visible
+					mu.Unlock()
+
+					return nil, errors.New("simulated DB failure on part 2")
+				}
+
+				return next.Mutate(mCtx, m)
+			})
+		})
+
+		testModel := &Model{logger: model.logger, ent: testEnt, openAI: newMultiPartOpenAIMock()}
+		prepared := testModel.PrepareGroupMultilingualRecap(context.Background(), PrepareGroupMultilingualRecapParams{
+			ChatID:            chatID,
+			ChatType:          telegram.ChatTypeSuperGroup,
+			DefaultLanguage:   i18n.LanguageEnglish,
+			I18n:              localizer,
+			SummaryTemplate:   RichRecapSummaryConfig{Title: "Tx Error Group", Hours: 24, Automatic: true},
+			CondensedSummary:  "Long recap overview.",
+			DetailedSummaries: []string{largeEnglish},
+			VirtualToReal:     map[int64]int64{1: 303},
+		})
+
+		mu.Lock()
+		gotAttempts := attempts
+		gotVisible := visibleDuringSecond
+		mu.Unlock()
+
+		require.Equal(t, 2, gotAttempts)
+		assert.Zero(t, gotVisible, "part 1 must not be visible outside the transaction before commit")
+		require.GreaterOrEqual(t, len(prepared.Parts), 2)
+		assert.Empty(t, prepared.PartVariants)
+		assert.Equal(t, []string{i18n.LanguageEnglish}, prepared.AvailableLanguages)
+
+		for idx, part := range prepared.Parts {
+			assert.NotContains(t, part, "<tg-button-row", "part %d must not carry dead button", idx)
+		}
+
+		assert.Zero(t, countSavedVariantRows(t, chatID), "rollback must leave zero persisted rows")
+	})
 }

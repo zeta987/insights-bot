@@ -75,6 +75,18 @@ func (m *Model) SaveRecapLanguageVariants(ctx context.Context, params SaveRecapL
 	if m == nil || m.ent == nil {
 		return nil, errors.New("datastore client is not initialized")
 	}
+
+	return saveRecapLanguageVariantsWithClient(ctx, m.ent.RecapLanguageVariants, params)
+}
+
+func saveRecapLanguageVariantsWithClient(
+	ctx context.Context,
+	client *ent.RecapLanguageVariantsClient,
+	params SaveRecapLanguageVariantsParams,
+) (*RecapLanguageVariantSet, error) {
+	if client == nil {
+		return nil, errors.New("datastore client is not initialized")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -120,7 +132,7 @@ func (m *Model) SaveRecapLanguageVariants(ctx context.Context, params SaveRecapL
 		return nil, err
 	}
 
-	saved, err := m.ent.RecapLanguageVariants.
+	saved, err := client.
 		Create().
 		SetToken(token).
 		SetChatID(params.ChatID).
@@ -141,9 +153,9 @@ func (m *Model) SaveRecapLanguageVariants(ctx context.Context, params SaveRecapL
 }
 
 // FindRecapLanguageVariantsByToken looks up and decompresses the recap variant
-// set for token. An empty or unknown token returns (nil, false, nil).
+// set for token. An empty, malformed, or unknown token returns (nil, false, nil).
 func (m *Model) FindRecapLanguageVariantsByToken(ctx context.Context, token string) (*RecapLanguageVariantSet, bool, error) {
-	if strings.TrimSpace(token) == "" {
+	if !isValidRecapLanguageVariantToken(token) {
 		return nil, false, nil
 	}
 	if m == nil || m.ent == nil {

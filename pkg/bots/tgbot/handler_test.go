@@ -1,6 +1,7 @@
 package tgbot
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -147,4 +148,86 @@ func TestProcessExceptionErrorReplyKeepsReplyMarkupAndParseMode(t *testing.T) {
 	assert.Equal(t, "Something went wrong", message.messageConfig.Text)
 	assert.Nil(t, message.messageConfig.ReplyMarkup)
 	assert.Empty(t, message.messageConfig.ParseMode)
+}
+
+func TestProcessCallbackQueryOnlyErrorLogsBeforeGatingOnEmptyCallbackQueryID(t *testing.T) {
+	t.Run("logs ExceptionError even when CallbackQuery.ID is empty", func(t *testing.T) {
+		l, i := newLanguageTestDeps(t)
+
+		var logBuf bytes.Buffer
+
+		l.LogrusLogger.SetOutput(&logBuf)
+
+		c := NewContext(nil, tgbotapi.Update{
+			CallbackQuery: &tgbotapi.CallbackQuery{
+				ID:   "",
+				From: &tgbotapi.User{ID: 42, LanguageCode: "en"},
+				Message: &tgbotapi.Message{
+					MessageID: 0,
+					Chat:      &tgbotapi.Chat{ID: -100123, Type: "supergroup"},
+				},
+				Data: "rl:tok123:zh-TW",
+			},
+		}, l, i, nil)
+		c.SetUpdateExtras(UpdateExtras{CallbackEphemeralMessageID: 9001})
+
+		resp := processError(c, NewExceptionError(errors.New("db exploded")).WithMessage("failed"))
+		assert.Nil(t, resp)
+		assert.Contains(t, logBuf.String(), "encountered an exception error: db exploded")
+	})
+
+	t.Run("logs unknown error even when CallbackQuery.ID is empty", func(t *testing.T) {
+		l, i := newLanguageTestDeps(t)
+
+		var logBuf bytes.Buffer
+
+		l.LogrusLogger.SetOutput(&logBuf)
+
+		c := NewContext(nil, tgbotapi.Update{
+			CallbackQuery: &tgbotapi.CallbackQuery{
+				ID:   "",
+				From: &tgbotapi.User{ID: 42, LanguageCode: "en"},
+				Message: &tgbotapi.Message{
+					MessageID: 0,
+					Chat:      &tgbotapi.Chat{ID: -100123, Type: "supergroup"},
+				},
+				Data: "rl:tok123:zh-TW",
+			},
+		}, l, i, nil)
+		c.SetUpdateExtras(UpdateExtras{CallbackEphemeralMessageID: 9001})
+
+		resp := processError(c, errors.New("unexpected panic-like error"))
+		assert.Nil(t, resp)
+		assert.Contains(t, logBuf.String(), "encountered unknown error")
+		assert.Contains(t, logBuf.String(), "unexpected panic-like error")
+	})
+
+	t.Run("returns CallbackQueryAlertResponse when CallbackQuery.ID is non-empty", func(t *testing.T) {
+		l, i := newLanguageTestDeps(t)
+
+		var logBuf bytes.Buffer
+
+		l.LogrusLogger.SetOutput(&logBuf)
+
+		c := NewContext(nil, tgbotapi.Update{
+			CallbackQuery: &tgbotapi.CallbackQuery{
+				ID:   "cb-non-empty",
+				From: &tgbotapi.User{ID: 42, LanguageCode: "en"},
+				Message: &tgbotapi.Message{
+					MessageID: 0,
+					Chat:      &tgbotapi.Chat{ID: -100123, Type: "supergroup"},
+				},
+				Data: "rl:tok123:zh-TW",
+			},
+		}, l, i, nil)
+		c.SetUpdateExtras(UpdateExtras{CallbackEphemeralMessageID: 9001})
+
+		resp := processError(c, NewExceptionError(errors.New("boom")).WithMessage("try again"))
+		cbResp, ok := resp.(CallbackQueryResponse)
+		require.True(t, ok)
+		assert.Equal(t, "cb-non-empty", cbResp.callbackConfig.CallbackQueryID)
+		assert.Equal(t, "try again", cbResp.callbackConfig.Text)
+		assert.True(t, cbResp.callbackConfig.ShowAlert)
+		assert.Contains(t, logBuf.String(), "encountered an exception error: boom")
+	})
 }

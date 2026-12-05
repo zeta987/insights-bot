@@ -201,6 +201,53 @@ func TestBotServiceSendRichMessageWithExplicitReceiverUserKeepsChatID(t *testing
 	require.JSONEq(t, `{"receiver_user_id":42}`, values.Get("ephemeral_message_parameters"))
 }
 
+func TestBotSendRichMessageWithEphemeralCallbackReplyAndReceiverUserIDOmitsChatID(t *testing.T) {
+	requests := make(chan url.Values, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		requests <- r.PostForm
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":0,"date":1710000000,"chat":{"id":-100123,"type":"supergroup"},"ephemeral_message_id":888}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+	botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+	bot := &Bot{BotAPI: botAPI}
+
+	// Bot API 10.4: omit chat_id whenever callback_query_id is non-empty, even when
+	// optional receiver_user_id is also populated.
+	_, err := bot.SendRichMessageWithResult(RichMessageConfig{
+		ChatID:   -100123,
+		Markdown: "# Translated Recap",
+		EphemeralMessageParameters: &EphemeralMessageParameters{
+			CallbackQueryID:             "cbq-with-receiver",
+			ReceiverUserID:              42,
+			ReplaceCallbackQueryMessage: true,
+		},
+	})
+	require.NoError(t, err)
+
+	values := <-requests
+	require.False(t, values.Has("chat_id"), "chat_id must be omitted on ephemeral callback replies even when receiver_user_id is set")
+	require.JSONEq(t, `{"callback_query_id":"cbq-with-receiver","receiver_user_id":42,"replace_callback_query_message":true}`, values.Get("ephemeral_message_parameters"))
+
+	// Whitespace-only callback_query_id is not a callback reply and keeps chat_id.
+	_, err = bot.SendRichMessageWithResult(RichMessageConfig{
+		ChatID:   -100123,
+		Markdown: "# Notice",
+		EphemeralMessageParameters: &EphemeralMessageParameters{
+			CallbackQueryID: "   ",
+			ReceiverUserID:  42,
+		},
+	})
+	require.NoError(t, err)
+
+	values = <-requests
+	require.Equal(t, "-100123", values.Get("chat_id"))
+}
+
 func TestBotEditEphemeralMessageTextSendsRichMessageAndOptionalReplyMarkup(t *testing.T) {
 	type capturedRequest struct {
 		path   string

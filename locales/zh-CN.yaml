@@ -111,7 +111,7 @@ commands:
             pinEnableFailed: 聊天记录回顾消息置顶功能开启失败，请稍后再试！
             pinDisableFailed: 聊天记录回顾消息置顶功能关闭失败，请稍后再试！
         language:
-          help: 切换本群组的 Bot 界面语言（需要管理权限）
+          help: 切换本群组的 Bot 界面与聊天回顾语言（需要管理权限）
           privateChat: 私聊中 Bot 会跟随你的 Telegram 应用语言。如需切换群组的 Bot 语言，请在该群组内发送 /language。
           groupsOnly: 只有在群组和超级群组内才可以切换 Bot 语言哦！
           panel: 请选择本群组的语言。此设置会同时控制 Bot 的按钮与消息界面，以及生成的聊天回顾语言。
