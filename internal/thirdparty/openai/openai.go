@@ -41,6 +41,8 @@ type Client interface {
 	SarcasticCondense(ctx context.Context, chatHistory string) (string, error)
 	DescribeMedia(ctx context.Context, request MediaDescriptionRequest) (string, error)
 	ReviewMediaDescription(ctx context.Context, request MediaReviewRequest) (string, error)
+	GetRecapTranslationModelName() string
+	TranslateRecap(ctx context.Context, request RecapTranslationRequest) (*RecapTranslationResult, error)
 }
 
 var _ Client = (*OpenAIClient)(nil)
@@ -70,6 +72,13 @@ type OpenAIClient struct {
 	logger                      *logger.Logger
 	limiter                     ratelimit.Limiter
 	enableMetricRecordForTokens bool
+
+	recapTranslationModelName   string
+	recapTranslationModelBackup string
+	// translationLimiter keeps recap translation traffic independent from the
+	// main recap limiter.
+	translationLimiter        ratelimit.Limiter
+	translationRequestTimeout time.Duration
 }
 
 func parseOpenAIAPIHost(apiHost string) (string, error) {
@@ -132,6 +141,12 @@ func NewClient(enableMetricRecordForTokens bool) func(NewClientParams) (Client, 
 		condensedBackupModels := normalizeModelList(lo.Ternary(params.Config.OpenAI.SarcasticCondensedModelNameBackup == "", condensedPrimaryModel, params.Config.OpenAI.SarcasticCondensedModelNameBackup))
 		checkPrimaryModel := strings.TrimSpace(params.Config.OpenAI.CheckModelName)
 		checkBackupModels := normalizeModelList(params.Config.OpenAI.CheckModelNameBackup)
+		translationPrimaryModel := strings.TrimSpace(lo.Ternary(
+			params.Config.OpenAI.RecapTranslationModelName == "",
+			configs.DefaultRecapTranslationModelName,
+			params.Config.OpenAI.RecapTranslationModelName,
+		))
+		translationBackupModels := normalizeModelList(params.Config.OpenAI.RecapTranslationModelNameBackup)
 
 		return &OpenAIClient{
 			modelName:                           primaryModel,
@@ -155,6 +170,10 @@ func NewClient(enableMetricRecordForTokens bool) func(NewClientParams) (Client, 
 			logger:                              params.Logger,
 			limiter:                             limiter,
 			enableMetricRecordForTokens:         enableMetricRecordForTokens,
+			recapTranslationModelName:           translationPrimaryModel,
+			recapTranslationModelBackup:         translationBackupModels,
+			translationLimiter:                  ratelimit.New(4),
+			translationRequestTimeout:           defaultRecapTranslationRequestTimeout,
 		}, nil
 	}
 }

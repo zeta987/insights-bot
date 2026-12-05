@@ -80,6 +80,9 @@ const (
 	EnvChatHistoriesRecapReuseEnabled = "CHAT_HISTORIES_RECAP_REUSE_ENABLED"
 	// Recap models may search the web and read pages to verify public claims unless this is "0" or "false".
 	EnvRecapFactCheckEnabled = "RECAP_FACT_CHECK_ENABLED"
+	// Recap translation model name and optional comma-separated backups.
+	EnvRecapTranslationModelName       = "RECAP_TRANSLATION_MODEL_NAME"
+	EnvRecapTranslationModelNameBackup = "RECAP_TRANSLATION_MODEL_NAME_backup"
 
 	// Media understanding: recording media messages and describing them with a model.
 	EnvMediaUnderstandingEnabled         = "MEDIA_UNDERSTANDING_ENABLED"
@@ -91,6 +94,9 @@ const (
 )
 
 const (
+	// DefaultRecapTranslationModelName is the default model used to translate group recaps.
+	DefaultRecapTranslationModelName = "gemini-3.5-flash-lite"
+
 	defaultMediaUnderstandingMaxFileMB       = 10
 	maxMediaUnderstandingMaxFileMB           = 20 // getFile limit of the cloud Bot API
 	defaultMediaUnderstandingMaxVoiceSeconds = 300
@@ -170,6 +176,11 @@ type SectionOpenAI struct {
 	// RecapFactCheckEnabled lets recap models use the gateway's web search
 	// and page reading to verify consequential public claims.
 	RecapFactCheckEnabled bool
+	// RecapTranslationModelName selects the primary model used to translate group recaps.
+	RecapTranslationModelName string
+	// RecapTranslationModelNameBackup lists optional comma-separated backup
+	// models tried in order when the primary translation model fails.
+	RecapTranslationModelNameBackup string
 }
 
 // SectionMediaUnderstanding controls how media messages enter chat histories.
@@ -216,6 +227,15 @@ func parseEnabledByDefault(value string) bool {
 	value = strings.ToLower(strings.TrimSpace(value))
 
 	return value != "0" && value != "false"
+}
+
+func parseRecapTranslationModelName(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return DefaultRecapTranslationModelName
+	}
+
+	return trimmed
 }
 
 func parseMediaUnderstanding(getEnv func(string) string) SectionMediaUnderstanding {
@@ -348,6 +368,8 @@ func NewConfig() func() (*Config, error) {
 				ChatHistoriesSummarizationLanguage:  getEnv(EnvChatHistoriesSummarizationLanguage),
 				ChatHistoriesRecapReuseEnabled:      parseEnabledByDefault(getEnv(EnvChatHistoriesRecapReuseEnabled)),
 				RecapFactCheckEnabled:               parseEnabledByDefault(getEnv(EnvRecapFactCheckEnabled)),
+				RecapTranslationModelName:           parseRecapTranslationModelName(getEnv(EnvRecapTranslationModelName)),
+				RecapTranslationModelNameBackup:     strings.TrimSpace(getEnv(EnvRecapTranslationModelNameBackup)),
 			},
 			Pinecone: SectionPinecone{
 				ProjectName: getEnv(EnvPineconeProjectName),

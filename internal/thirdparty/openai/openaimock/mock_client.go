@@ -34,6 +34,16 @@ type MockClient struct {
 	getModelNameReturnsOnCall map[int]struct {
 		result1 string
 	}
+	GetRecapTranslationModelNameStub        func() string
+	getRecapTranslationModelNameMutex       sync.RWMutex
+	getRecapTranslationModelNameArgsForCall []struct {
+	}
+	getRecapTranslationModelNameReturns struct {
+		result1 string
+	}
+	getRecapTranslationModelNameReturnsOnCall map[int]struct {
+		result1 string
+	}
 	GetSarcasticCondensedModelNameStub        func() string
 	getSarcasticCondensedModelNameMutex       sync.RWMutex
 	getSarcasticCondensedModelNameArgsForCall []struct {
@@ -156,6 +166,20 @@ type MockClient struct {
 	}
 	summarizeWithQuestionsAsSimplifiedChineseReturnsOnCall map[int]struct {
 		result1 *openaia.ChatCompletionResponse
+		result2 error
+	}
+	TranslateRecapStub        func(context.Context, openai.RecapTranslationRequest) (*openai.RecapTranslationResult, error)
+	translateRecapMutex       sync.RWMutex
+	translateRecapArgsForCall []struct {
+		arg1 context.Context
+		arg2 openai.RecapTranslationRequest
+	}
+	translateRecapReturns struct {
+		result1 *openai.RecapTranslationResult
+		result2 error
+	}
+	translateRecapReturnsOnCall map[int]struct {
+		result1 *openai.RecapTranslationResult
 		result2 error
 	}
 	TruncateContentBasedOnTokensStub        func(string, int) string
@@ -288,6 +312,59 @@ func (fake *MockClient) GetModelNameReturnsOnCall(i int, result1 string) {
 		})
 	}
 	fake.getModelNameReturnsOnCall[i] = struct {
+		result1 string
+	}{result1}
+}
+
+func (fake *MockClient) GetRecapTranslationModelName() string {
+	fake.getRecapTranslationModelNameMutex.Lock()
+	ret, specificReturn := fake.getRecapTranslationModelNameReturnsOnCall[len(fake.getRecapTranslationModelNameArgsForCall)]
+	fake.getRecapTranslationModelNameArgsForCall = append(fake.getRecapTranslationModelNameArgsForCall, struct {
+	}{})
+	stub := fake.GetRecapTranslationModelNameStub
+	fakeReturns := fake.getRecapTranslationModelNameReturns
+	fake.recordInvocation("GetRecapTranslationModelName", []interface{}{})
+	fake.getRecapTranslationModelNameMutex.Unlock()
+	if stub != nil {
+		return stub()
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *MockClient) GetRecapTranslationModelNameCallCount() int {
+	fake.getRecapTranslationModelNameMutex.RLock()
+	defer fake.getRecapTranslationModelNameMutex.RUnlock()
+	return len(fake.getRecapTranslationModelNameArgsForCall)
+}
+
+func (fake *MockClient) GetRecapTranslationModelNameCalls(stub func() string) {
+	fake.getRecapTranslationModelNameMutex.Lock()
+	defer fake.getRecapTranslationModelNameMutex.Unlock()
+	fake.GetRecapTranslationModelNameStub = stub
+}
+
+func (fake *MockClient) GetRecapTranslationModelNameReturns(result1 string) {
+	fake.getRecapTranslationModelNameMutex.Lock()
+	defer fake.getRecapTranslationModelNameMutex.Unlock()
+	fake.GetRecapTranslationModelNameStub = nil
+	fake.getRecapTranslationModelNameReturns = struct {
+		result1 string
+	}{result1}
+}
+
+func (fake *MockClient) GetRecapTranslationModelNameReturnsOnCall(i int, result1 string) {
+	fake.getRecapTranslationModelNameMutex.Lock()
+	defer fake.getRecapTranslationModelNameMutex.Unlock()
+	fake.GetRecapTranslationModelNameStub = nil
+	if fake.getRecapTranslationModelNameReturnsOnCall == nil {
+		fake.getRecapTranslationModelNameReturnsOnCall = make(map[int]struct {
+			result1 string
+		})
+	}
+	fake.getRecapTranslationModelNameReturnsOnCall[i] = struct {
 		result1 string
 	}{result1}
 }
@@ -871,6 +948,71 @@ func (fake *MockClient) SummarizeWithQuestionsAsSimplifiedChineseReturnsOnCall(i
 	}{result1, result2}
 }
 
+func (fake *MockClient) TranslateRecap(arg1 context.Context, arg2 openai.RecapTranslationRequest) (*openai.RecapTranslationResult, error) {
+	fake.translateRecapMutex.Lock()
+	ret, specificReturn := fake.translateRecapReturnsOnCall[len(fake.translateRecapArgsForCall)]
+	fake.translateRecapArgsForCall = append(fake.translateRecapArgsForCall, struct {
+		arg1 context.Context
+		arg2 openai.RecapTranslationRequest
+	}{arg1, arg2})
+	stub := fake.TranslateRecapStub
+	fakeReturns := fake.translateRecapReturns
+	fake.recordInvocation("TranslateRecap", []interface{}{arg1, arg2})
+	fake.translateRecapMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *MockClient) TranslateRecapCallCount() int {
+	fake.translateRecapMutex.RLock()
+	defer fake.translateRecapMutex.RUnlock()
+	return len(fake.translateRecapArgsForCall)
+}
+
+func (fake *MockClient) TranslateRecapCalls(stub func(context.Context, openai.RecapTranslationRequest) (*openai.RecapTranslationResult, error)) {
+	fake.translateRecapMutex.Lock()
+	defer fake.translateRecapMutex.Unlock()
+	fake.TranslateRecapStub = stub
+}
+
+func (fake *MockClient) TranslateRecapArgsForCall(i int) (context.Context, openai.RecapTranslationRequest) {
+	fake.translateRecapMutex.RLock()
+	defer fake.translateRecapMutex.RUnlock()
+	argsForCall := fake.translateRecapArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *MockClient) TranslateRecapReturns(result1 *openai.RecapTranslationResult, result2 error) {
+	fake.translateRecapMutex.Lock()
+	defer fake.translateRecapMutex.Unlock()
+	fake.TranslateRecapStub = nil
+	fake.translateRecapReturns = struct {
+		result1 *openai.RecapTranslationResult
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *MockClient) TranslateRecapReturnsOnCall(i int, result1 *openai.RecapTranslationResult, result2 error) {
+	fake.translateRecapMutex.Lock()
+	defer fake.translateRecapMutex.Unlock()
+	fake.TranslateRecapStub = nil
+	if fake.translateRecapReturnsOnCall == nil {
+		fake.translateRecapReturnsOnCall = make(map[int]struct {
+			result1 *openai.RecapTranslationResult
+			result2 error
+		})
+	}
+	fake.translateRecapReturnsOnCall[i] = struct {
+		result1 *openai.RecapTranslationResult
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *MockClient) TruncateContentBasedOnTokens(arg1 string, arg2 int) string {
 	fake.truncateContentBasedOnTokensMutex.Lock()
 	ret, specificReturn := fake.truncateContentBasedOnTokensReturnsOnCall[len(fake.truncateContentBasedOnTokensArgsForCall)]
@@ -940,6 +1082,8 @@ func (fake *MockClient) Invocations() map[string][][]interface{} {
 	defer fake.describeMediaMutex.RUnlock()
 	fake.getModelNameMutex.RLock()
 	defer fake.getModelNameMutex.RUnlock()
+	fake.getRecapTranslationModelNameMutex.RLock()
+	defer fake.getRecapTranslationModelNameMutex.RUnlock()
 	fake.getSarcasticCondensedModelNameMutex.RLock()
 	defer fake.getSarcasticCondensedModelNameMutex.RUnlock()
 	fake.mergeChatHistoriesRecapsMutex.RLock()
@@ -958,6 +1102,8 @@ func (fake *MockClient) Invocations() map[string][][]interface{} {
 	defer fake.summarizeOneChatHistoryMutex.RUnlock()
 	fake.summarizeWithQuestionsAsSimplifiedChineseMutex.RLock()
 	defer fake.summarizeWithQuestionsAsSimplifiedChineseMutex.RUnlock()
+	fake.translateRecapMutex.RLock()
+	defer fake.translateRecapMutex.RUnlock()
 	fake.truncateContentBasedOnTokensMutex.RLock()
 	defer fake.truncateContentBasedOnTokensMutex.RUnlock()
 	copiedInvocations := map[string][][]interface{}{}

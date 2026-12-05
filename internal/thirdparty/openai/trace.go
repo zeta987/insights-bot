@@ -35,8 +35,14 @@ type CondensedExecutionTrace struct {
 	Check      ConditionalModelExecutionTrace `json:"check"`
 }
 
+type TranslationExecutionTrace struct {
+	Generation GenerationModelExecutionTrace  `json:"generation"`
+	Check      ConditionalModelExecutionTrace `json:"check"`
+}
+
 type recapExecutionTraceContextKey struct{}
 type condensedExecutionTraceContextKey struct{}
+type translationExecutionTraceContextKey struct{}
 
 func WithRecapExecutionTrace(ctx context.Context, trace *RecapExecutionTrace) context.Context {
 	return context.WithValue(ctx, recapExecutionTraceContextKey{}, trace)
@@ -46,6 +52,10 @@ func WithCondensedExecutionTrace(ctx context.Context, trace *CondensedExecutionT
 	return context.WithValue(ctx, condensedExecutionTraceContextKey{}, trace)
 }
 
+func WithTranslationExecutionTrace(ctx context.Context, trace *TranslationExecutionTrace) context.Context {
+	return context.WithValue(ctx, translationExecutionTraceContextKey{}, trace)
+}
+
 func recapExecutionTraceFromContext(ctx context.Context) *RecapExecutionTrace {
 	trace, _ := ctx.Value(recapExecutionTraceContextKey{}).(*RecapExecutionTrace)
 	return trace
@@ -53,5 +63,10 @@ func recapExecutionTraceFromContext(ctx context.Context) *RecapExecutionTrace {
 
 func condensedExecutionTraceFromContext(ctx context.Context) *CondensedExecutionTrace {
 	trace, _ := ctx.Value(condensedExecutionTraceContextKey{}).(*CondensedExecutionTrace)
+	return trace
+}
+
+func translationExecutionTraceFromContext(ctx context.Context) *TranslationExecutionTrace {
+	trace, _ := ctx.Value(translationExecutionTraceContextKey{}).(*TranslationExecutionTrace)
 	return trace
 }
