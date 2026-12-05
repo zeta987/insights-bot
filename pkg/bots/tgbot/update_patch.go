@@ -22,6 +22,19 @@ func CustomEmojiID(entity tgbotapi.MessageEntity) string {
 	return strings.TrimPrefix(entity.URL, customEmojiURLPrefix)
 }
 
+// UpdateExtras holds Telegram Bot API fields preserved from raw update JSON
+// that github.com/go-telegram-bot-api/telegram-bot-api/v5 does not decode.
+type UpdateExtras struct {
+	CallbackEphemeralMessageID int64
+	CallbackReceiverUser       *tgbotapi.User
+}
+
+// DecodedUpdate pairs a decoded Telegram update with its extracted UpdateExtras.
+type DecodedUpdate struct {
+	Update tgbotapi.Update
+	Extras UpdateExtras
+}
+
 type rawPhotoSize struct {
 	FileID       string `json:"file_id"`
 	FileUniqueID string `json:"file_unique_id"`
@@ -40,17 +53,41 @@ type rawSticker struct {
 }
 
 type rawMessage struct {
-	Entities        []rawEntity `json:"entities"`
-	CaptionEntities []rawEntity `json:"caption_entities"`
-	Sticker         *rawSticker `json:"sticker"`
-	ReplyToMessage  *rawMessage `json:"reply_to_message"`
+	Entities           []rawEntity    `json:"entities"`
+	CaptionEntities    []rawEntity    `json:"caption_entities"`
+	Sticker            *rawSticker    `json:"sticker"`
+	ReplyToMessage     *rawMessage    `json:"reply_to_message"`
+	EphemeralMessageID int64          `json:"ephemeral_message_id"`
+	ReceiverUser       *tgbotapi.User `json:"receiver_user"`
+}
+
+type rawCallbackQuery struct {
+	Message *rawMessage `json:"message"`
 }
 
 type rawUpdate struct {
-	Message           *rawMessage `json:"message"`
-	EditedMessage     *rawMessage `json:"edited_message"`
-	ChannelPost       *rawMessage `json:"channel_post"`
-	EditedChannelPost *rawMessage `json:"edited_channel_post"`
+	Message           *rawMessage       `json:"message"`
+	EditedMessage     *rawMessage       `json:"edited_message"`
+	ChannelPost       *rawMessage       `json:"channel_post"`
+	EditedChannelPost *rawMessage       `json:"edited_channel_post"`
+	CallbackQuery     *rawCallbackQuery `json:"callback_query"`
+}
+
+// DecodeUpdate unmarshals a raw Telegram update JSON payload, applies
+// PatchUpdate for SDK-dropped fields, and extracts Bot API 10.2+ metadata into
+// UpdateExtras.
+func DecodeUpdate(body []byte) (DecodedUpdate, error) {
+	var update tgbotapi.Update
+	if err := json.Unmarshal(body, &update); err != nil {
+		return DecodedUpdate{}, err
+	}
+
+	extras := patchUpdateAndExtractExtras(&update, body)
+
+	return DecodedUpdate{
+		Update: update,
+		Extras: extras,
+	}, nil
 }
 
 // PatchUpdate copies fields that the bundled Bot API library does not know
@@ -58,19 +95,35 @@ type rawUpdate struct {
 // message and caption entities, and the sticker thumbnail that Bot API 6.6
 // renamed from "thumb" to "thumbnail".
 func PatchUpdate(update *tgbotapi.Update, body []byte) {
+	_ = patchUpdateAndExtractExtras(update, body)
+}
+
+func patchUpdateAndExtractExtras(update *tgbotapi.Update, body []byte) UpdateExtras {
 	if update == nil {
-		return
+		return UpdateExtras{}
 	}
 
 	var raw rawUpdate
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return
+		return UpdateExtras{}
 	}
 
 	patchMessage(update.Message, raw.Message)
 	patchMessage(update.EditedMessage, raw.EditedMessage)
 	patchMessage(update.ChannelPost, raw.ChannelPost)
 	patchMessage(update.EditedChannelPost, raw.EditedChannelPost)
+
+	var extras UpdateExtras
+	if raw.CallbackQuery != nil && raw.CallbackQuery.Message != nil {
+		if update.CallbackQuery != nil {
+			patchMessage(update.CallbackQuery.Message, raw.CallbackQuery.Message)
+		}
+
+		extras.CallbackEphemeralMessageID = raw.CallbackQuery.Message.EphemeralMessageID
+		extras.CallbackReceiverUser = raw.CallbackQuery.Message.ReceiverUser
+	}
+
+	return extras
 }
 
 func patchMessage(message *tgbotapi.Message, raw *rawMessage) {

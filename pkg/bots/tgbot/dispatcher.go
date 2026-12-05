@@ -17,42 +17,49 @@ import (
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
+type directCallbackQueryRoute struct {
+	prefix  string
+	handler HandleFunc
+}
+
 type Dispatcher struct {
 	Logger *logger.Logger
 	I18n   *i18n.I18n
 
-	helpCommand                *helpCommandHandler
-	cancelCommand              *cancelCommandHandler
-	startCommandHandler        *startCommandHandler
-	middlewares                []MiddlewareFunc
-	commandHandlers            map[string]HandleFunc
-	channelPostHandlers        []Handler
-	callbackQueryHandlers      map[string]HandleFunc
-	callbackQueryHandlersRoute map[string]string
-	leftChatMemberHandlers     []Handler
-	newChatMembersHandlers     []Handler
-	myChatMemberHandlers       []Handler
-	chatMigrationFromHandlers  []Handler
-	languageResolver           LanguageResolver
+	helpCommand                 *helpCommandHandler
+	cancelCommand               *cancelCommandHandler
+	startCommandHandler         *startCommandHandler
+	middlewares                 []MiddlewareFunc
+	commandHandlers             map[string]HandleFunc
+	channelPostHandlers         []Handler
+	directCallbackQueryHandlers []directCallbackQueryRoute
+	callbackQueryHandlers       map[string]HandleFunc
+	callbackQueryHandlersRoute  map[string]string
+	leftChatMemberHandlers      []Handler
+	newChatMembersHandlers      []Handler
+	myChatMemberHandlers        []Handler
+	chatMigrationFromHandlers   []Handler
+	languageResolver            LanguageResolver
 }
 
 func NewDispatcher() func(logger *logger.Logger, i18n *i18n.I18n) *Dispatcher {
 	return func(logger *logger.Logger, i18n *i18n.I18n) *Dispatcher {
 		d := &Dispatcher{
-			Logger:                     logger,
-			I18n:                       i18n,
-			helpCommand:                newHelpCommandHandler(),
-			cancelCommand:              newCancelCommandHandler(),
-			startCommandHandler:        newStartCommandHandler(),
-			middlewares:                make([]MiddlewareFunc, 0),
-			commandHandlers:            make(map[string]HandleFunc),
-			channelPostHandlers:        make([]Handler, 0),
-			callbackQueryHandlers:      make(map[string]HandleFunc),
-			callbackQueryHandlersRoute: make(map[string]string),
-			leftChatMemberHandlers:     make([]Handler, 0),
-			newChatMembersHandlers:     make([]Handler, 0),
-			myChatMemberHandlers:       make([]Handler, 0),
-			chatMigrationFromHandlers:  make([]Handler, 0),
+			Logger:                      logger,
+			I18n:                        i18n,
+			helpCommand:                 newHelpCommandHandler(),
+			cancelCommand:               newCancelCommandHandler(),
+			startCommandHandler:         newStartCommandHandler(),
+			middlewares:                 make([]MiddlewareFunc, 0),
+			commandHandlers:             make(map[string]HandleFunc),
+			channelPostHandlers:         make([]Handler, 0),
+			directCallbackQueryHandlers: make([]directCallbackQueryRoute, 0),
+			callbackQueryHandlers:       make(map[string]HandleFunc),
+			callbackQueryHandlersRoute:  make(map[string]string),
+			leftChatMemberHandlers:      make([]Handler, 0),
+			newChatMembersHandlers:      make([]Handler, 0),
+			myChatMemberHandlers:        make([]Handler, 0),
+			chatMigrationFromHandlers:   make([]Handler, 0),
 		}
 
 		d.startCommandHandler.helpCommandHandler = d.helpCommand
@@ -90,8 +97,13 @@ func (d *Dispatcher) SetLanguageResolver(resolver LanguageResolver) {
 }
 
 func (d *Dispatcher) newContext(bot *tgbotapi.BotAPI, update tgbotapi.Update, rueidisClient rueidis.Client) *Context {
+	return d.newContextWithExtras(bot, update, UpdateExtras{}, rueidisClient)
+}
+
+func (d *Dispatcher) newContextWithExtras(bot *tgbotapi.BotAPI, update tgbotapi.Update, extras UpdateExtras, rueidisClient rueidis.Client) *Context {
 	ctx := NewContext(bot, update, d.Logger, d.I18n, rueidisClient)
 	ctx.SetLanguageResolver(d.languageResolver)
+	ctx.SetUpdateExtras(extras)
 
 	return ctx
 }
@@ -203,28 +215,107 @@ func (d *Dispatcher) dispatchChannelPost(c *Context) {
 	})
 }
 
+// OnDirectCallbackQuery registers a prefix-matched callback query handler
+// evaluated ahead of the Redis-backed routeHash;actionHash lookup. Direct
+// routes bypass Redis 24-hour TTL expiration and never overwrite messages with
+// invalidCallbackAction on matched prefixes.
+func (d *Dispatcher) OnDirectCallbackQuery(prefix string, handler HandleFunc) {
+	if prefix == "" || handler == nil {
+		return
+	}
+
+	wrapped := NewHandler(handler).Handle
+
+	for i := range d.directCallbackQueryHandlers {
+		if d.directCallbackQueryHandlers[i].prefix == prefix {
+			d.directCallbackQueryHandlers[i].handler = wrapped
+			return
+		}
+	}
+
+	d.directCallbackQueryHandlers = append(d.directCallbackQueryHandlers, directCallbackQueryRoute{
+		prefix:  prefix,
+		handler: wrapped,
+	})
+}
+
+func (d *Dispatcher) matchDirectCallbackQuery(data string) (directCallbackQueryRoute, bool) {
+	var (
+		matched directCallbackQueryRoute
+		found   bool
+	)
+
+	for _, route := range d.directCallbackQueryHandlers {
+		if !strings.HasPrefix(data, route.prefix) {
+			continue
+		}
+		if !found || len(route.prefix) > len(matched.prefix) {
+			matched = route
+			found = true
+		}
+	}
+
+	return matched, found
+}
+
 func (d *Dispatcher) OnCallbackQuery(route string, h Handler) {
 	routeHash := fmt.Sprintf("%x", sha256.Sum256([]byte(route)))[0:16]
 	d.callbackQueryHandlersRoute[routeHash] = route
 	d.callbackQueryHandlers[routeHash] = h.Handle
 }
 
-func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
-	defer func() {
-		identityStrings := make([]string, 0)
-		identityStrings = append(identityStrings, FullNameFromFirstAndLastName(c.Update.CallbackQuery.From.FirstName, c.Update.CallbackQuery.From.LastName))
+func callbackQueryLogMetadata(cbq *tgbotapi.CallbackQuery) (chatType telegram.ChatType, chatTitle string, chatID int64, identity string, fromID int64) {
+	chatTitle = "<unknown>"
+	if cbq.Message != nil && cbq.Message.Chat != nil {
+		chatType = telegram.ChatType(cbq.Message.Chat.Type)
+		chatTitle = cbq.Message.Chat.Title
+		chatID = cbq.Message.Chat.ID
+	}
 
-		if c.Update.CallbackQuery.From.UserName != "" {
-			identityStrings = append(identityStrings, "@"+c.Update.CallbackQuery.From.UserName)
+	identityStrings := make([]string, 0, 2)
+	if cbq.From != nil {
+		fromID = cbq.From.ID
+		identityStrings = append(identityStrings, FullNameFromFirstAndLastName(cbq.From.FirstName, cbq.From.LastName))
+
+		if cbq.From.UserName != "" {
+			identityStrings = append(identityStrings, "@"+cbq.From.UserName)
+		}
+	}
+
+	return chatType, chatTitle, chatID, strings.Join(identityStrings, " "), fromID
+}
+
+func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
+	if c.Update.CallbackQuery == nil {
+		return
+	}
+
+	defer func() {
+		if d.Logger == nil {
+			return
 		}
 
-		if c.callbackQueryHandlerRoute == "" {
+		chatType, chatTitle, chatID, identity, fromID := callbackQueryLogMetadata(c.Update.CallbackQuery)
+
+		if c.isDirectCallbackQuery {
+			d.Logger.Debug(fmt.Sprintf("[回调查询｜%s] [%s (%s)] %s (%s): %s (Direct)",
+				MapChatTypeToChineseText(chatType),
+				color.FgGreen.Render(chatTitle),
+				color.FgYellow.Render(chatID),
+				identity,
+				color.FgYellow.Render(fromID),
+				c.Update.CallbackData(),
+			),
+				zap.String("direct_prefix", c.directCallbackQueryPrefix),
+				zap.Int64("ephemeral_message_id", c.CallbackEphemeralMessageID()),
+			)
+		} else if c.callbackQueryHandlerRoute == "" {
 			d.Logger.Error(fmt.Sprintf("[回调查询｜%s] [%s (%s)] %s (%s) : %s (Raw Data) \n%s\n%s\n\n%s\n%s\n",
-				MapChatTypeToChineseText(telegram.ChatType(c.Update.CallbackQuery.Message.Chat.Type)),
-				color.FgGreen.Render(c.Update.CallbackQuery.Message.Chat.Title),
-				color.FgYellow.Render(c.Update.CallbackQuery.Message.Chat.ID),
-				strings.Join(identityStrings, " "),
-				color.FgYellow.Render(c.Update.CallbackQuery.From.ID),
+				MapChatTypeToChineseText(chatType),
+				color.FgGreen.Render(chatTitle),
+				color.FgYellow.Render(chatID),
+				identity,
+				color.FgYellow.Render(fromID),
 				c.Update.CallbackData(),
 				color.FgRed.Render("无法调度 Callback Query，检测到缺少路由。"),
 				color.FgRed.Render("Unable to dispatch Callback Query due to missing route DETECTED."),
@@ -237,11 +328,11 @@ func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
 			)
 		} else if c.callbackQueryHandlerActionData == "" {
 			d.Logger.Error(fmt.Sprintf("[回调查询｜%s] [%s (%s)] %s (%s) : %s (Raw Data) \n%s\n%s\n\n%s\n%s\n",
-				MapChatTypeToChineseText(telegram.ChatType(c.Update.CallbackQuery.Message.Chat.Type)),
-				color.FgGreen.Render(c.Update.CallbackQuery.Message.Chat.Title),
-				color.FgYellow.Render(c.Update.CallbackQuery.Message.Chat.ID),
-				strings.Join(identityStrings, " "),
-				color.FgYellow.Render(c.Update.CallbackQuery.From.ID),
+				MapChatTypeToChineseText(chatType),
+				color.FgGreen.Render(chatTitle),
+				color.FgYellow.Render(chatID),
+				identity,
+				color.FgYellow.Render(fromID),
 				c.Update.CallbackData(),
 				color.FgRed.Render("无法调度 Callback Query，检测到缺少操作数据。"),
 				color.FgRed.Render("Unable to dispatch Callback Query due to missing action data DETECTED."),
@@ -254,11 +345,11 @@ func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
 			)
 		} else {
 			d.Logger.Debug(fmt.Sprintf("[回调查询｜%s] [%s (%s)] %s (%s): %s: %s",
-				MapChatTypeToChineseText(telegram.ChatType(c.Update.CallbackQuery.Message.Chat.Type)),
-				color.FgGreen.Render(c.Update.CallbackQuery.Message.Chat.Title),
-				color.FgYellow.Render(c.Update.CallbackQuery.Message.Chat.ID),
-				strings.Join(identityStrings, " "),
-				color.FgYellow.Render(c.Update.CallbackQuery.From.ID),
+				MapChatTypeToChineseText(chatType),
+				color.FgGreen.Render(chatTitle),
+				color.FgYellow.Render(chatID),
+				identity,
+				color.FgYellow.Render(fromID),
 				c.callbackQueryHandlerRoute, c.callbackQueryHandlerActionData,
 			),
 				zap.String("route", c.callbackQueryHandlerRoute),
@@ -268,12 +359,31 @@ func (d *Dispatcher) dispatchCallbackQuery(c *Context) {
 		}
 	}()
 
+	if route, ok := d.matchDirectCallbackQuery(c.Update.CallbackQuery.Data); ok {
+		c.initForDirectCallbackQuery(route.prefix, c.Update.CallbackQuery.Data)
+
+		d.dispatchInGoroutine(func() {
+			_, _ = route.handler(c)
+		})
+
+		return
+	}
+
 	// Built only on the invalid paths, so valid callbacks skip the language
 	// lookup.
 	sendCallbackQueryActionInvalidErrMessage := func() {
+		cbq := c.Update.CallbackQuery
+		if cbq.Message == nil || cbq.Message.Chat == nil || cbq.Message.MessageID == 0 || c.CallbackEphemeralMessageID() > 0 {
+			if cbq.ID != "" {
+				c.Bot.MayRequest(tgbotapi.NewCallbackWithAlert(cbq.ID, callbackAnswerText(c.T("system.errors.invalidCallbackAction"))))
+			}
+
+			return
+		}
+
 		c.Bot.MayRequest(tgbotapi.NewEditMessageText(
-			c.Update.CallbackQuery.Message.Chat.ID,
-			c.Update.CallbackQuery.Message.MessageID,
+			cbq.Message.Chat.ID,
+			cbq.Message.MessageID,
 			c.T("system.errors.invalidCallbackAction"),
 		))
 	}
@@ -453,11 +563,17 @@ func (d *Dispatcher) dispatchChatMigrationTo(c *Context) {
 }
 
 func (d *Dispatcher) Dispatch(bot *tgbotapi.BotAPI, update tgbotapi.Update, rueidisClient rueidis.Client) {
+	d.DispatchWithExtras(bot, update, UpdateExtras{}, rueidisClient)
+}
+
+// DispatchWithExtras dispatches update along with raw-JSON UpdateExtras to all
+// registered middlewares and matching handlers.
+func (d *Dispatcher) DispatchWithExtras(bot *tgbotapi.BotAPI, update tgbotapi.Update, extras UpdateExtras, rueidisClient rueidis.Client) {
 	for _, m := range d.middlewares {
-		m(d.newContext(bot, update, rueidisClient), func() {})
+		m(d.newContextWithExtras(bot, update, extras, rueidisClient), func() {})
 	}
 
-	ctx := d.newContext(bot, update, rueidisClient)
+	ctx := d.newContextWithExtras(bot, update, extras, rueidisClient)
 	switch ctx.UpdateType() {
 	case UpdateTypeMessage:
 		d.dispatchMessage(ctx)

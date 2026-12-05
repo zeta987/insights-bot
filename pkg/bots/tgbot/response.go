@@ -125,3 +125,29 @@ func (r EditMessageResponse) WithEditMessageLiveLocationConfig(config tgbotapi.E
 	r.liveLocationConfig = &config
 	return r
 }
+
+// CallbackQueryResponse answers a Telegram callback query via
+// answerCallbackQuery without sending or editing any chat message.
+type CallbackQueryResponse struct {
+	callbackConfig tgbotapi.CallbackConfig
+}
+
+// NewCallbackQueryResponse answers callbackQueryID with a toast notification.
+func NewCallbackQueryResponse(callbackQueryID string, text string) CallbackQueryResponse {
+	return CallbackQueryResponse{
+		callbackConfig: tgbotapi.NewCallback(callbackQueryID, text),
+	}
+}
+
+// NewCallbackQueryAlertResponse answers callbackQueryID with an alert dialog.
+func NewCallbackQueryAlertResponse(callbackQueryID string, text string) CallbackQueryResponse {
+	return CallbackQueryResponse{
+		callbackConfig: tgbotapi.NewCallbackWithAlert(callbackQueryID, text),
+	}
+}
+
+// WithShowAlert toggles whether Telegram displays the answer as a modal alert.
+func (r CallbackQueryResponse) WithShowAlert(showAlert bool) CallbackQueryResponse {
+	r.callbackConfig.ShowAlert = showAlert
+	return r
+}

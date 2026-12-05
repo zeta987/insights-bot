@@ -127,3 +127,203 @@ func TestBotServiceSendRichMessageReturnsTelegramMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 44, message.MessageID)
 }
+
+func TestBotSendRichMessageWithEphemeralCallbackReplyOmitsChatIDAndCapturesEphemeralID(t *testing.T) {
+	type capturedRequest struct {
+		path   string
+		values url.Values
+	}
+
+	requests := make(chan capturedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		requests <- capturedRequest{path: r.URL.Path, values: r.PostForm}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":0,"date":1710000000,"chat":{"id":-100123,"type":"supergroup"},"ephemeral_message_id":9007199254740991,"receiver_user":{"id":42,"is_bot":false,"first_name":"Alice"}}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+	botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+	bot := &Bot{BotAPI: botAPI}
+
+	result, err := bot.SendRichMessageWithResult(RichMessageConfig{
+		ChatID:   -100123,
+		Markdown: "# Translated Recap",
+		EphemeralMessageParameters: &EphemeralMessageParameters{
+			CallbackQueryID:             "cbq-1",
+			ReplaceCallbackQueryMessage: true,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, result.Message.MessageID)
+	require.NotNil(t, result.Message.Chat)
+	require.Equal(t, int64(-100123), result.Message.Chat.ID)
+	require.Equal(t, int64(9007199254740991), result.EphemeralMessageID)
+	require.NotNil(t, result.ReceiverUser)
+	require.Equal(t, int64(42), result.ReceiverUser.ID)
+
+	request := <-requests
+	require.Equal(t, "/bottest-token/sendRichMessage", request.path)
+	require.False(t, request.values.Has("chat_id"), "chat_id must be omitted when sending an ephemeral callback reply")
+	require.JSONEq(t, `{"markdown":"# Translated Recap"}`, request.values.Get("rich_message"))
+	require.JSONEq(t, `{"callback_query_id":"cbq-1","replace_callback_query_message":true}`, request.values.Get("ephemeral_message_parameters"))
+}
+
+func TestBotServiceSendRichMessageWithExplicitReceiverUserKeepsChatID(t *testing.T) {
+	requests := make(chan url.Values, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		requests <- r.PostForm
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":0,"date":1710000000,"chat":{"id":-100123,"type":"supergroup"},"ephemeral_message_id":777}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+	botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+	service := &BotService{BotAPI: botAPI}
+
+	result, err := service.SendRichMessageWithResult(RichMessageConfig{
+		ChatID:   -100123,
+		Markdown: "# Notice",
+		EphemeralMessageParameters: &EphemeralMessageParameters{
+			ReceiverUserID: 42,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(777), result.EphemeralMessageID)
+
+	values := <-requests
+	require.Equal(t, "-100123", values.Get("chat_id"))
+	require.JSONEq(t, `{"receiver_user_id":42}`, values.Get("ephemeral_message_parameters"))
+}
+
+func TestBotEditEphemeralMessageTextSendsRichMessageAndOptionalReplyMarkup(t *testing.T) {
+	type capturedRequest struct {
+		path   string
+		values url.Values
+	}
+
+	requests := make(chan capturedRequest, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		requests <- capturedRequest{path: r.URL.Path, values: r.PostForm}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	t.Cleanup(server.Close)
+
+	botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+	botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+	bot := &Bot{BotAPI: botAPI}
+	service := &BotService{BotAPI: botAPI}
+	replyMarkup := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("Switch", "rl:tok:en"),
+		),
+	)
+
+	err := bot.EditEphemeralMessageText(EditEphemeralMessageTextConfig{
+		ChatID:             -100123,
+		ReceiverUserID:     42,
+		EphemeralMessageID: 9007199254740991,
+		Markdown:           "# Updated Recap",
+		ReplyMarkup:        &replyMarkup,
+	})
+	require.NoError(t, err)
+
+	req1 := <-requests
+	require.Equal(t, "/bottest-token/editEphemeralMessageText", req1.path)
+	require.Equal(t, "-100123", req1.values.Get("chat_id"))
+	require.Equal(t, "42", req1.values.Get("receiver_user_id"))
+	require.Equal(t, "9007199254740991", req1.values.Get("ephemeral_message_id"))
+	require.JSONEq(t, `{"markdown":"# Updated Recap"}`, req1.values.Get("rich_message"))
+	require.JSONEq(t, `{"inline_keyboard":[[{"text":"Switch","callback_data":"rl:tok:en"}]]}`, req1.values.Get("reply_markup"))
+
+	err = service.EditEphemeralMessageText(EditEphemeralMessageTextConfig{
+		ChatID:             -100123,
+		ReceiverUserID:     42,
+		EphemeralMessageID: 9007199254740991,
+		Markdown:           "# Updated Again",
+	})
+	require.NoError(t, err)
+
+	req2 := <-requests
+	require.Equal(t, "/bottest-token/editEphemeralMessageText", req2.path)
+	require.False(t, req2.values.Has("reply_markup"))
+	require.JSONEq(t, `{"markdown":"# Updated Again"}`, req2.values.Get("rich_message"))
+}
+
+func TestBotEditEphemeralMessageTextTreatsMessageNotModifiedAsNoOp(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+	botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+	bot := &Bot{BotAPI: botAPI}
+
+	err := bot.EditEphemeralMessageText(EditEphemeralMessageTextConfig{
+		ChatID:             -100123,
+		ReceiverUserID:     42,
+		EphemeralMessageID: 9007199254740991,
+		Markdown:           "# Same Recap",
+	})
+	require.NoError(t, err)
+}
+
+func TestBotEditEphemeralMessageTextPropagatesErrorsAndFalseResult(t *testing.T) {
+	t.Run("telegram bad request", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`)
+		}))
+		t.Cleanup(server.Close)
+
+		botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+		botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+		bot := &Bot{BotAPI: botAPI}
+
+		err := bot.EditEphemeralMessageText(EditEphemeralMessageTextConfig{
+			ChatID:             -100123,
+			ReceiverUserID:     42,
+			EphemeralMessageID: 9007199254740991,
+			Markdown:           "# Updated",
+		})
+		require.Error(t, err)
+
+		var telegramErr *tgbotapi.Error
+
+		require.ErrorAs(t, err, &telegramErr)
+		require.Equal(t, http.StatusBadRequest, telegramErr.Code)
+		require.Equal(t, "Bad Request: message to edit not found", telegramErr.Message)
+	})
+
+	t.Run("boolean false result", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"result":false}`)
+		}))
+		t.Cleanup(server.Close)
+
+		botAPI := &tgbotapi.BotAPI{Token: "test-token", Client: server.Client()}
+		botAPI.SetAPIEndpoint(server.URL + "/bot%s/%s")
+		bot := &Bot{BotAPI: botAPI}
+
+		err := bot.EditEphemeralMessageText(EditEphemeralMessageTextConfig{
+			ChatID:             -100123,
+			ReceiverUserID:     42,
+			EphemeralMessageID: 9007199254740991,
+			Markdown:           "# Updated",
+		})
+		require.Error(t, err)
+	})
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,9 +62,12 @@ type Context struct {
 	// for texts made for no chat in particular, such as the command menu.
 	language string
 
-	abort bool
+	abort        bool
+	updateExtras UpdateExtras
 
 	isCallbackQuery                       bool
+	isDirectCallbackQuery                 bool
+	directCallbackQueryPrefix             string
 	callbackQueryHandlerRoute             string
 	callbackQueryHandlerRouteHash         string
 	callbackQueryHandlerActionData        string
@@ -155,6 +159,92 @@ func (c *Context) IsAborted() bool {
 	defer c.mutex.Unlock()
 
 	return c.abort
+}
+
+// SetUpdateExtras attaches raw-JSON update metadata (such as Bot API 10.2+
+// ephemeral callback fields) to the context.
+func (c *Context) SetUpdateExtras(extras UpdateExtras) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	c.updateExtras = extras
+}
+
+// UpdateExtras returns the raw-JSON update metadata attached to the context.
+func (c *Context) UpdateExtras() UpdateExtras {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.updateExtras
+}
+
+// CallbackEphemeralMessageID returns callback_query.message.ephemeral_message_id
+// from raw update JSON, or 0 when the update is not an ephemeral callback.
+func (c *Context) CallbackEphemeralMessageID() int64 {
+	return c.UpdateExtras().CallbackEphemeralMessageID
+}
+
+// CallbackReceiverUser returns callback_query.message.receiver_user from raw
+// update JSON, or nil when absent.
+func (c *Context) CallbackReceiverUser() *tgbotapi.User {
+	return c.UpdateExtras().CallbackReceiverUser
+}
+
+// IsEphemeralCallbackQuery reports whether this context carries a callback
+// query originating from an ephemeral message (ephemeral_message_id > 0 or
+// message_id == 0).
+func (c *Context) IsEphemeralCallbackQuery() bool {
+	if c.Update.CallbackQuery == nil {
+		return false
+	}
+	if c.CallbackEphemeralMessageID() > 0 {
+		return true
+	}
+
+	return c.Update.CallbackQuery.Message != nil && c.Update.CallbackQuery.Message.MessageID == 0
+}
+
+// CallbackQueryData returns callback_query.data, or an empty string when the
+// update is not a callback query.
+func (c *Context) CallbackQueryData() string {
+	if c.Update.CallbackQuery == nil {
+		return ""
+	}
+
+	return c.Update.CallbackQuery.Data
+}
+
+// DirectCallbackQueryPrefix returns the matched prefix registered via
+// Dispatcher.OnDirectCallbackQuery, or an empty string for non-direct updates.
+func (c *Context) DirectCallbackQueryPrefix() string {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.directCallbackQueryPrefix
+}
+
+// IsDirectCallbackQuery reports whether this context was matched by a route
+// registered with Dispatcher.OnDirectCallbackQuery.
+func (c *Context) IsDirectCallbackQuery() bool {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.isDirectCallbackQuery
+}
+
+// DirectCallbackQueryPayload returns CallbackQueryData with the matched direct
+// route prefix stripped, or an empty string for non-direct updates.
+func (c *Context) DirectCallbackQueryPayload() string {
+	c.mutex.Lock()
+	isDirect := c.isDirectCallbackQuery
+	prefix := c.directCallbackQueryPrefix
+	c.mutex.Unlock()
+
+	if !isDirect {
+		return ""
+	}
+
+	return strings.TrimPrefix(c.CallbackQueryData(), prefix)
 }
 
 // T localizes key with the UI language of this update, see Language.
@@ -307,6 +397,18 @@ func (c *Context) sender() *tgbotapi.User {
 	}
 }
 
+func (c *Context) initForDirectCallbackQuery(prefix, data string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	c.isCallbackQuery = true
+	c.isDirectCallbackQuery = true
+	c.directCallbackQueryPrefix = prefix
+	c.callbackQueryHandlerRoute = prefix
+	c.callbackQueryHandlerActionData = data
+	c.callbackQueryHandlerActionDataIsEmpty = false
+}
+
 func (c *Context) initForCallbackQuery(route, routeHash, actionDataHash string) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -358,12 +460,21 @@ func (c *Context) BindFromCallbackQueryData(dst any) error {
 	return json.Unmarshal([]byte(c.callbackQueryHandlerActionData), dst)
 }
 
+func (c *Context) chatID() int64 {
+	chat := c.chat()
+	if chat == nil {
+		return 0
+	}
+
+	return chat.ID
+}
+
 func (c *Context) IsBotAdministrator() (bool, error) {
-	return c.Bot.IsBotAdministrator(c.Update.FromChat().ID)
+	return c.Bot.IsBotAdministrator(c.chatID())
 }
 
 func (c *Context) IsUserMemberStatus(userID int64, status []telegram.MemberStatus) (bool, error) {
-	return c.Bot.IsUserMemberStatus(c.Update.FromChat().ID, userID, status)
+	return c.Bot.IsUserMemberStatus(c.chatID(), userID, status)
 }
 
 func (c *Context) RateLimitForCommand(chatID int64, command string, rate int64, perDuration time.Duration) (int64, time.Duration, bool, error) {
@@ -371,21 +482,21 @@ func (c *Context) RateLimitForCommand(chatID int64, command string, rate int64, 
 }
 
 func (c *Context) NewMessage(message string) MessageResponse {
-	return NewMessage(c.Update.FromChat().ID, message)
+	return NewMessage(c.chatID(), message)
 }
 
 func (c *Context) NewMessageReplyTo(message string, replyToMessageID int) MessageResponse {
-	return NewMessageReplyTo(c.Update.FromChat().ID, message, replyToMessageID)
+	return NewMessageReplyTo(c.chatID(), message, replyToMessageID)
 }
 
 func (c *Context) NewEditMessageText(messageID int, text string) EditMessageResponse {
-	return NewEditMessageText(c.Update.FromChat().ID, messageID, text)
+	return NewEditMessageText(c.chatID(), messageID, text)
 }
 
 func (c *Context) NewEditMessageTextAndReplyMarkup(messageID int, text string, replyMarkup tgbotapi.InlineKeyboardMarkup) EditMessageResponse {
-	return NewEditMessageTextAndReplyMarkup(c.Update.FromChat().ID, messageID, text, replyMarkup)
+	return NewEditMessageTextAndReplyMarkup(c.chatID(), messageID, text, replyMarkup)
 }
 
 func (c *Context) NewEditMessageReplyMarkup(messageID int, replyMarkup tgbotapi.InlineKeyboardMarkup) EditMessageResponse {
-	return NewEditMessageReplyMarkup(c.Update.FromChat().ID, messageID, replyMarkup)
+	return NewEditMessageReplyMarkup(c.chatID(), messageID, replyMarkup)
 }

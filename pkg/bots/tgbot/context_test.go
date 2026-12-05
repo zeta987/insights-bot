@@ -6,7 +6,6 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/nekomeowww/insights-bot/pkg/logger"
-	"github.com/redis/rueidis"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,11 +16,7 @@ func TestBindFromCallbackQueryData(t *testing.T) {
 	logger, err := logger.NewLogger(zapcore.DebugLevel, "insights-bot", "", nil)
 	require.NoError(t, err)
 
-	c, err := rueidis.NewClient(rueidis.ClientOption{
-		InitAddress:  []string{"localhost:6379"},
-		DisableCache: true,
-	})
-	require.NoError(t, err)
+	c := newTestRedisClient(t)
 
 	data := struct {
 		Hello string `json:"hello"`

@@ -2,6 +2,8 @@ package tgbot
 
 import (
 	"encoding/json"
+	"net"
+	"os"
 	"testing"
 
 	"github.com/nekomeowww/insights-bot/pkg/logger"
@@ -12,12 +14,26 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestAssignOneCallbackQueryData(t *testing.T) {
+func newTestRedisClient(t *testing.T) rueidis.Client {
+	t.Helper()
+
+	host := lo.Ternary(os.Getenv("REDIS_HOST") == "", "localhost", os.Getenv("REDIS_HOST"))
+	port := lo.Ternary(os.Getenv("REDIS_PORT") == "", "6379", os.Getenv("REDIS_PORT"))
+
 	c, err := rueidis.NewClient(rueidis.ClientOption{
-		InitAddress:  []string{"localhost:6379"},
+		InitAddress:  []string{net.JoinHostPort(host, port)},
+		Username:     os.Getenv("REDIS_USERNAME"),
+		Password:     os.Getenv("REDIS_PASSWORD"),
 		DisableCache: true,
 	})
 	require.NoError(t, err)
+	t.Cleanup(c.Close)
+
+	return c
+}
+
+func TestAssignOneCallbackQueryData(t *testing.T) {
+	c := newTestRedisClient(t)
 
 	data := struct {
 		Hello string `json:"hello"`

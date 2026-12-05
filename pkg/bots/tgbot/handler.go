@@ -3,6 +3,7 @@ package tgbot
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/nekomeowww/insights-bot/pkg/logger"
@@ -62,9 +63,114 @@ func editShowsNothingNew(editMessage *tgbotapi.Message, text string, replyMarkup
 	return len(missing) == 0 && len(added) == 0
 }
 
+const maxCallbackAnswerRunes = 200
+
+func callbackAnswerText(message string) string {
+	plain := strings.TrimSpace(RemoveHTMLBlocksFromString(message))
+	runes := []rune(plain)
+
+	if len(runes) > maxCallbackAnswerRunes {
+		return string(runes[:maxCallbackAnswerRunes])
+	}
+
+	return plain
+}
+
+func shouldAnswerCallbackErrorOnly(ctx *Context) bool {
+	if ctx.Update.CallbackQuery == nil {
+		return false
+	}
+	if ctx.IsDirectCallbackQuery() {
+		return true
+	}
+
+	msg := ctx.Update.CallbackQuery.Message
+	if msg == nil || msg.Chat == nil || msg.MessageID == 0 {
+		return true
+	}
+
+	return ctx.CallbackEphemeralMessageID() > 0
+}
+
+func logExceptionError(ctx *Context, e ExceptionError) {
+	if ctx.Logger == nil {
+		return
+	}
+
+	var editMessageID int
+	if e.editMessage != nil {
+		editMessageID = e.editMessage.MessageID
+	}
+
+	entry := logrus.NewEntry(ctx.Logger.LogrusLogger)
+	if e.callFrame != nil {
+		logger.SetCallerFrameWithFileAndLine(entry, "insights-bot", e.callFrame.Function, e.callFrame.File, e.callFrame.Line)
+	}
+
+	entry.WithFields(logrus.Fields{
+		"update_type":          ctx.UpdateType(),
+		"chat_id":              ctx.chatID(),
+		"update_id":            ctx.Update.UpdateID,
+		"message":              e.message,
+		"error":                e.err,
+		"edit_message_id":      editMessageID,
+		"ephemeral_message_id": ctx.CallbackEphemeralMessageID(),
+		"reply_message_id":     e.replyToMessageID,
+	}).Errorf("encountered an exception error: %v", e.err)
+}
+
+func processCallbackQueryOnlyError(ctx *Context, err error) Response {
+	cbq := ctx.Update.CallbackQuery
+	if cbq == nil || cbq.ID == "" {
+		return nil
+	}
+
+	switch v := err.(type) {
+	case MessageError:
+		if v.message == "" {
+			return nil
+		}
+
+		ctx.Abort()
+
+		return NewCallbackQueryAlertResponse(cbq.ID, callbackAnswerText(v.message))
+	case ExceptionError:
+		logExceptionError(ctx, v)
+
+		message := v.message
+		if message == "" {
+			message = ctx.T("system.errors.unexpected")
+		}
+
+		ctx.Abort()
+
+		return NewCallbackQueryAlertResponse(cbq.ID, callbackAnswerText(message))
+	default:
+		if ctx.Logger != nil {
+			ctx.Logger.Error("encountered unknown error: %v, stack: %s",
+				zap.Error(err),
+				zap.Stack("stack"),
+				zap.String("update_type", string(ctx.UpdateType())),
+				zap.Int64("chat_id", ctx.chatID()),
+				zap.Int("update_id", ctx.Update.UpdateID),
+				zap.Int64("ephemeral_message_id", ctx.CallbackEphemeralMessageID()),
+			)
+		}
+
+		ctx.Abort()
+
+		return NewCallbackQueryAlertResponse(cbq.ID, callbackAnswerText(ctx.T("system.errors.unexpected")))
+	}
+}
+
 func processMessageError(ctx *Context, chatID int64, msgError MessageError) Response {
 	if msgError.message == "" {
 		return nil
+	}
+	if msgError.editMessage != nil && msgError.editMessage.MessageID == 0 && ctx.Update.CallbackQuery != nil && ctx.Update.CallbackQuery.ID != "" {
+		ctx.Abort()
+
+		return NewCallbackQueryAlertResponse(ctx.Update.CallbackQuery.ID, callbackAnswerText(msgError.message))
 	}
 	if msgError.editMessage != nil && msgError.editMessage.MessageID != 0 {
 		editMessage := msgError.editMessage
@@ -119,26 +225,16 @@ func processMessageError(ctx *Context, chatID int64, msgError MessageError) Resp
 }
 
 func processExceptionError(ctx *Context, chatID int64, e ExceptionError) Response {
-	var editMessageID int
-	if e.editMessage != nil {
-		editMessageID = e.editMessage.MessageID
-	}
-
-	entry := logrus.NewEntry(ctx.Logger.LogrusLogger)
-	logger.SetCallerFrameWithFileAndLine(entry, "insights-bot", e.callFrame.Function, e.callFrame.File, e.callFrame.Line)
-	entry.WithFields(logrus.Fields{
-		"update_type":      ctx.UpdateType(),
-		"chat_id":          ctx.Update.FromChat().ID,
-		"update_id":        ctx.Update.UpdateID,
-		"message":          e.message,
-		"error":            e.err,
-		"edit_message_id":  editMessageID,
-		"reply_message_id": e.replyToMessageID,
-	}).Errorf("encountered an exception error: %v", e.err)
+	logExceptionError(ctx, e)
 
 	message := e.message
 	if message == "" {
 		message = ctx.T("system.errors.unexpected")
+	}
+	if e.editMessage != nil && e.editMessage.MessageID == 0 && ctx.Update.CallbackQuery != nil && ctx.Update.CallbackQuery.ID != "" {
+		ctx.Abort()
+
+		return NewCallbackQueryAlertResponse(ctx.Update.CallbackQuery.ID, callbackAnswerText(message))
 	}
 	if e.editMessage != nil && e.editMessage.MessageID != 0 {
 		// A failure repeated on the same message already shows; editing it
@@ -192,17 +288,22 @@ func processExceptionError(ctx *Context, chatID int64, e ExceptionError) Respons
 
 func processError(ctx *Context, err error) Response {
 	if !isErrorCanBeReplied(ctx.UpdateType()) {
-		ctx.Logger.Error("error occurred when handling response",
-			zap.Error(err),
-			zap.String("update_type", string(ctx.UpdateType())),
-			zap.Int64("chat_id", ctx.Update.FromChat().ID),
-			zap.Int("update_id", ctx.Update.UpdateID),
-		)
+		if ctx.Logger != nil {
+			ctx.Logger.Error("error occurred when handling response",
+				zap.Error(err),
+				zap.String("update_type", string(ctx.UpdateType())),
+				zap.Int64("chat_id", ctx.chatID()),
+				zap.Int("update_id", ctx.Update.UpdateID),
+			)
+		}
 
 		return nil
 	}
+	if shouldAnswerCallbackErrorOnly(ctx) {
+		return processCallbackQueryOnlyError(ctx, err)
+	}
 
-	chatID := ctx.Update.FromChat().ID
+	chatID := ctx.chatID()
 	if chatID == 0 {
 		return nil
 	}
@@ -213,13 +314,15 @@ func processError(ctx *Context, err error) Response {
 	case ExceptionError:
 		return processExceptionError(ctx, chatID, v)
 	default:
-		ctx.Logger.Error("encountered unknown error: %v, stack: %s",
-			zap.Error(err),
-			zap.Stack("stack"),
-			zap.String("update_type", string(ctx.UpdateType())),
-			zap.Int64("chat_id", ctx.Update.FromChat().ID),
-			zap.Int("update_id", ctx.Update.UpdateID),
-		)
+		if ctx.Logger != nil {
+			ctx.Logger.Error("encountered unknown error: %v, stack: %s",
+				zap.Error(err),
+				zap.Stack("stack"),
+				zap.String("update_type", string(ctx.UpdateType())),
+				zap.Int64("chat_id", ctx.chatID()),
+				zap.Int("update_id", ctx.Update.UpdateID),
+			)
+		}
 
 		ctx.Abort()
 
@@ -252,7 +355,7 @@ func processResponse(ctx *Context, resp Response) {
 				ctx.Logger.Error("failed to edit message",
 					zap.Error(err),
 					zap.Any("request", v.mediaConfig),
-					zap.Int64("chat_id", ctx.Update.FromChat().ID),
+					zap.Int64("chat_id", ctx.chatID()),
 				)
 			}
 		}
@@ -262,7 +365,7 @@ func processResponse(ctx *Context, resp Response) {
 				ctx.Logger.Error("failed to edit message",
 					zap.Error(err),
 					zap.Any("request", v.replyMarkupConfig),
-					zap.Int64("chat_id", ctx.Update.FromChat().ID),
+					zap.Int64("chat_id", ctx.chatID()),
 				)
 			}
 		}
@@ -272,7 +375,7 @@ func processResponse(ctx *Context, resp Response) {
 				ctx.Logger.Error("failed to edit message",
 					zap.Error(err),
 					zap.Any("request", v.liveLocationConfig),
-					zap.Int64("chat_id", ctx.Update.FromChat().ID),
+					zap.Int64("chat_id", ctx.chatID()),
 				)
 			}
 		}
@@ -282,7 +385,7 @@ func processResponse(ctx *Context, resp Response) {
 				ctx.Logger.Error("failed to edit message",
 					zap.Error(err),
 					zap.Any("request", v.textConfig),
-					zap.Int64("chat_id", ctx.Update.FromChat().ID),
+					zap.Int64("chat_id", ctx.chatID()),
 				)
 			}
 		}
@@ -292,15 +395,32 @@ func processResponse(ctx *Context, resp Response) {
 				ctx.Logger.Error("failed to edit message",
 					zap.Error(err),
 					zap.Any("request", v.captionConfig),
-					zap.Int64("chat_id", ctx.Update.FromChat().ID),
+					zap.Int64("chat_id", ctx.chatID()),
 				)
 			}
 		}
+	case CallbackQueryResponse:
+		ctx.Abort()
+
+		if v.callbackConfig.CallbackQueryID == "" || ctx.Bot == nil || ctx.Bot.BotAPI == nil {
+			return
+		}
+
+		_, err := ctx.Bot.Request(v.callbackConfig)
+		if err != nil && ctx.Logger != nil {
+			ctx.Logger.Error("failed to answer callback query",
+				zap.Error(err),
+				zap.String("callback_query_id", v.callbackConfig.CallbackQueryID),
+				zap.Int64("chat_id", ctx.chatID()),
+			)
+		}
 	default:
-		ctx.Logger.Error(fmt.Sprintf("encountered unknown response %T", v),
-			zap.String("request", string(lo.Must(json.Marshal(v)))),
-			zap.Int64("chat_id", ctx.Update.FromChat().ID),
-		)
+		if ctx.Logger != nil {
+			ctx.Logger.Error(fmt.Sprintf("encountered unknown response %T", v),
+				zap.String("request", string(lo.Must(json.Marshal(v)))),
+				zap.Int64("chat_id", ctx.chatID()),
+			)
+		}
 	}
 }
 

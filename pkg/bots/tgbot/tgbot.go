@@ -92,13 +92,15 @@ type BotService struct {
 	dispatcher *Dispatcher
 
 	webhookServer     *http.Server
-	webhookUpdateChan chan tgbotapi.Update
-	updateChan        tgbotapi.UpdatesChannel
+	webhookUpdateChan chan DecodedUpdate
+	pollingUpdateChan chan DecodedUpdate
+	pollingStopChan   chan struct{}
+	pollingStarted    bool
 	webhookStarted    bool
 
 	alreadyStopped bool
 
-	puller *channelx.Puller[tgbotapi.Update]
+	puller *channelx.Puller[DecodedUpdate]
 }
 
 func NewBotService(callOpts ...CallOption) (*BotService, error) {
@@ -130,13 +132,15 @@ func NewBotService(callOpts ...CallOption) (*BotService, error) {
 		dispatcher: opts.dispatcher,
 	}
 
-	bot.puller = channelx.NewPuller[tgbotapi.Update]().
-		WithHandler(func(update tgbotapi.Update) {
-			bot.dispatcher.Dispatch(bot.BotAPI, update, bot.opts.rueidisClient)
+	bot.puller = channelx.NewPuller[DecodedUpdate]().
+		WithHandler(func(decoded DecodedUpdate) {
+			bot.dispatcher.DispatchWithExtras(bot.BotAPI, decoded.Update, decoded.Extras, bot.opts.rueidisClient)
 		}).
 		WithPanicHandler(func(panicValues *panics.Recovered) {
 			bot.logger.Error("panic occurred", zap.Any("panic", panicValues))
 		})
+
+	bufferSize := max(b.Buffer, 1)
 
 	// init webhook server and set webhook
 	if bot.opts.webhookURL != "" {
@@ -145,7 +149,7 @@ func NewBotService(callOpts ...CallOption) (*BotService, error) {
 			return nil, err
 		}
 
-		bot.webhookUpdateChan = make(chan tgbotapi.Update, b.Buffer)
+		bot.webhookUpdateChan = make(chan DecodedUpdate, bufferSize)
 		bot.webhookServer = newWebhookServer(parsed.Path, bot.opts.webhookPort, bot.BotAPI, bot.webhookUpdateChan)
 		bot.puller = bot.puller.WithNotifyChannel(bot.webhookUpdateChan)
 
@@ -154,8 +158,9 @@ func NewBotService(callOpts ...CallOption) (*BotService, error) {
 			return nil, err
 		}
 	} else {
-		bot.updateChan = b.GetUpdatesChan(newPollingUpdateConfig())
-		bot.puller = bot.puller.WithNotifyChannel(bot.updateChan)
+		bot.pollingUpdateChan = make(chan DecodedUpdate, bufferSize)
+		bot.pollingStopChan = make(chan struct{})
+		bot.puller = bot.puller.WithNotifyChannel(bot.pollingUpdateChan)
 	}
 
 	// obtain webhook info
@@ -193,12 +198,14 @@ func (b *BotService) Stop(ctx context.Context) error {
 			return fmt.Errorf("failed to shutdown webhook server: %w", err)
 		}
 
+		_ = b.puller.StopPull(ctx)
 		close(b.webhookUpdateChan)
 	} else {
-		b.StopReceivingUpdates()
+		_ = b.puller.StopPull(ctx)
+		if b.pollingStopChan != nil {
+			close(b.pollingStopChan)
+		}
 	}
-
-	_ = b.puller.StopPull(ctx)
 
 	return nil
 }
@@ -223,6 +230,10 @@ func (b *BotService) Start(ctx context.Context) error {
 			}()
 
 			b.logger.Info("Telegram Bot webhook server is listening", zap.String("addr", b.webhookServer.Addr))
+		} else if !b.pollingStarted && !b.alreadyStopped && b.pollingUpdateChan != nil {
+			b.pollingStarted = true
+
+			go runPollingLoop(b.BotAPI, newPollingUpdateConfig(), b.pollingUpdateChan, b.pollingStopChan, defaultPollingRetryDelay, b.logger)
 		}
 
 		b.startPullUpdates()
