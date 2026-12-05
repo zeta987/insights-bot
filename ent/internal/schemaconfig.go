@@ -13,6 +13,7 @@ type SchemaConfig struct {
 	LogChatHistoriesRecap                string // LogChatHistoriesRecap table.
 	LogSummarizations                    string // LogSummarizations table.
 	MetricOpenAIChatCompletionTokenUsage string // MetricOpenAIChatCompletionTokenUsage table.
+	RecapLanguageVariants                string // RecapLanguageVariants table.
 	SentMessages                         string // SentMessages table.
 	SlackOAuthCredentials                string // SlackOAuthCredentials table.
 	TelegramChat                         string // TelegramChat table.

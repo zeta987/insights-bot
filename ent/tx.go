@@ -24,6 +24,8 @@ type Tx struct {
 	LogSummarizations *LogSummarizationsClient
 	// MetricOpenAIChatCompletionTokenUsage is the client for interacting with the MetricOpenAIChatCompletionTokenUsage builders.
 	MetricOpenAIChatCompletionTokenUsage *MetricOpenAIChatCompletionTokenUsageClient
+	// RecapLanguageVariants is the client for interacting with the RecapLanguageVariants builders.
+	RecapLanguageVariants *RecapLanguageVariantsClient
 	// SentMessages is the client for interacting with the SentMessages builders.
 	SentMessages *SentMessagesClient
 	// SlackOAuthCredentials is the client for interacting with the SlackOAuthCredentials builders.
@@ -173,6 +175,7 @@ func (tx *Tx) init() {
 	tx.LogChatHistoriesRecap = NewLogChatHistoriesRecapClient(tx.config)
 	tx.LogSummarizations = NewLogSummarizationsClient(tx.config)
 	tx.MetricOpenAIChatCompletionTokenUsage = NewMetricOpenAIChatCompletionTokenUsageClient(tx.config)
+	tx.RecapLanguageVariants = NewRecapLanguageVariantsClient(tx.config)
 	tx.SentMessages = NewSentMessagesClient(tx.config)
 	tx.SlackOAuthCredentials = NewSlackOAuthCredentialsClient(tx.config)
 	tx.TelegramChat = NewTelegramChatClient(tx.config)

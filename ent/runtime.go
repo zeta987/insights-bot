@@ -10,6 +10,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent/logchathistoriesrecap"
 	"github.com/nekomeowww/insights-bot/ent/logsummarizations"
 	"github.com/nekomeowww/insights-bot/ent/metricopenaichatcompletiontokenusage"
+	"github.com/nekomeowww/insights-bot/ent/recaplanguagevariants"
 	"github.com/nekomeowww/insights-bot/ent/schema"
 	"github.com/nekomeowww/insights-bot/ent/sentmessages"
 	"github.com/nekomeowww/insights-bot/ent/slackoauthcredentials"
@@ -315,6 +316,16 @@ func init() {
 	metricopenaichatcompletiontokenusageDescID := metricopenaichatcompletiontokenusageFields[0].Descriptor()
 	// metricopenaichatcompletiontokenusage.DefaultID holds the default value on creation for the id field.
 	metricopenaichatcompletiontokenusage.DefaultID = metricopenaichatcompletiontokenusageDescID.Default.(func() uuid.UUID)
+	recaplanguagevariantsFields := schema.RecapLanguageVariants{}.Fields()
+	_ = recaplanguagevariantsFields
+	// recaplanguagevariantsDescCreatedAt is the schema descriptor for created_at field.
+	recaplanguagevariantsDescCreatedAt := recaplanguagevariantsFields[5].Descriptor()
+	// recaplanguagevariants.DefaultCreatedAt holds the default value on creation for the created_at field.
+	recaplanguagevariants.DefaultCreatedAt = recaplanguagevariantsDescCreatedAt.Default.(func() int64)
+	// recaplanguagevariantsDescID is the schema descriptor for id field.
+	recaplanguagevariantsDescID := recaplanguagevariantsFields[0].Descriptor()
+	// recaplanguagevariants.DefaultID holds the default value on creation for the id field.
+	recaplanguagevariants.DefaultID = recaplanguagevariantsDescID.Default.(func() uuid.UUID)
 	sentmessagesFields := schema.SentMessages{}.Fields()
 	_ = sentmessagesFields
 	// sentmessagesDescChatID is the schema descriptor for chat_id field.

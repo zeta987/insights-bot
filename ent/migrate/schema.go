@@ -134,6 +134,28 @@ var (
 		Columns:    MetricOpenAiChatCompletionTokenUsagesColumns,
 		PrimaryKey: []*schema.Column{MetricOpenAiChatCompletionTokenUsagesColumns[0]},
 	}
+	// RecapLanguageVariantsColumns holds the columns for the "recap_language_variants" table.
+	RecapLanguageVariantsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID, Unique: true},
+		{Name: "token", Type: field.TypeString, Unique: true},
+		{Name: "chat_id", Type: field.TypeInt64},
+		{Name: "default_language", Type: field.TypeString},
+		{Name: "variants_gzip", Type: field.TypeBytes},
+		{Name: "created_at", Type: field.TypeInt64},
+	}
+	// RecapLanguageVariantsTable holds the schema information for the "recap_language_variants" table.
+	RecapLanguageVariantsTable = &schema.Table{
+		Name:       "recap_language_variants",
+		Columns:    RecapLanguageVariantsColumns,
+		PrimaryKey: []*schema.Column{RecapLanguageVariantsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "recaplanguagevariants_chat_id",
+				Unique:  false,
+				Columns: []*schema.Column{RecapLanguageVariantsColumns[2]},
+			},
+		},
+	}
 	// SentMessagesColumns holds the columns for the "sent_messages" table.
 	SentMessagesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID, Unique: true},
@@ -237,6 +259,7 @@ var (
 		LogChatHistoriesRecapsTable,
 		LogSummarizationsTable,
 		MetricOpenAiChatCompletionTokenUsagesTable,
+		RecapLanguageVariantsTable,
 		SentMessagesTable,
 		SlackOauthCredentialsTable,
 		TelegramChatsTable,

@@ -18,6 +18,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent/logsummarizations"
 	"github.com/nekomeowww/insights-bot/ent/metricopenaichatcompletiontokenusage"
 	"github.com/nekomeowww/insights-bot/ent/predicate"
+	"github.com/nekomeowww/insights-bot/ent/recaplanguagevariants"
 	"github.com/nekomeowww/insights-bot/ent/sentmessages"
 	"github.com/nekomeowww/insights-bot/ent/slackoauthcredentials"
 	"github.com/nekomeowww/insights-bot/ent/telegramchat"
@@ -41,6 +42,7 @@ const (
 	TypeLogChatHistoriesRecap                = "LogChatHistoriesRecap"
 	TypeLogSummarizations                    = "LogSummarizations"
 	TypeMetricOpenAIChatCompletionTokenUsage = "MetricOpenAIChatCompletionTokenUsage"
+	TypeRecapLanguageVariants                = "RecapLanguageVariants"
 	TypeSentMessages                         = "SentMessages"
 	TypeSlackOAuthCredentials                = "SlackOAuthCredentials"
 	TypeTelegramChat                         = "TelegramChat"
@@ -6617,6 +6619,623 @@ func (m *MetricOpenAIChatCompletionTokenUsageMutation) ClearEdge(name string) er
 // It returns an error if the edge is not defined in the schema.
 func (m *MetricOpenAIChatCompletionTokenUsageMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown MetricOpenAIChatCompletionTokenUsage edge %s", name)
+}
+
+// RecapLanguageVariantsMutation represents an operation that mutates the RecapLanguageVariants nodes in the graph.
+type RecapLanguageVariantsMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *uuid.UUID
+	token            *string
+	chat_id          *int64
+	addchat_id       *int64
+	default_language *string
+	variants_gzip    *[]byte
+	created_at       *int64
+	addcreated_at    *int64
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*RecapLanguageVariants, error)
+	predicates       []predicate.RecapLanguageVariants
+}
+
+var _ ent.Mutation = (*RecapLanguageVariantsMutation)(nil)
+
+// recaplanguagevariantsOption allows management of the mutation configuration using functional options.
+type recaplanguagevariantsOption func(*RecapLanguageVariantsMutation)
+
+// newRecapLanguageVariantsMutation creates new mutation for the RecapLanguageVariants entity.
+func newRecapLanguageVariantsMutation(c config, op Op, opts ...recaplanguagevariantsOption) *RecapLanguageVariantsMutation {
+	m := &RecapLanguageVariantsMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeRecapLanguageVariants,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withRecapLanguageVariantsID sets the ID field of the mutation.
+func withRecapLanguageVariantsID(id uuid.UUID) recaplanguagevariantsOption {
+	return func(m *RecapLanguageVariantsMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *RecapLanguageVariants
+		)
+		m.oldValue = func(ctx context.Context) (*RecapLanguageVariants, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().RecapLanguageVariants.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withRecapLanguageVariants sets the old RecapLanguageVariants of the mutation.
+func withRecapLanguageVariants(node *RecapLanguageVariants) recaplanguagevariantsOption {
+	return func(m *RecapLanguageVariantsMutation) {
+		m.oldValue = func(context.Context) (*RecapLanguageVariants, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m RecapLanguageVariantsMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m RecapLanguageVariantsMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of RecapLanguageVariants entities.
+func (m *RecapLanguageVariantsMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *RecapLanguageVariantsMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *RecapLanguageVariantsMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().RecapLanguageVariants.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetToken sets the "token" field.
+func (m *RecapLanguageVariantsMutation) SetToken(s string) {
+	m.token = &s
+}
+
+// Token returns the value of the "token" field in the mutation.
+func (m *RecapLanguageVariantsMutation) Token() (r string, exists bool) {
+	v := m.token
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldToken returns the old "token" field's value of the RecapLanguageVariants entity.
+// If the RecapLanguageVariants object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RecapLanguageVariantsMutation) OldToken(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldToken is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldToken requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldToken: %w", err)
+	}
+	return oldValue.Token, nil
+}
+
+// ResetToken resets all changes to the "token" field.
+func (m *RecapLanguageVariantsMutation) ResetToken() {
+	m.token = nil
+}
+
+// SetChatID sets the "chat_id" field.
+func (m *RecapLanguageVariantsMutation) SetChatID(i int64) {
+	m.chat_id = &i
+	m.addchat_id = nil
+}
+
+// ChatID returns the value of the "chat_id" field in the mutation.
+func (m *RecapLanguageVariantsMutation) ChatID() (r int64, exists bool) {
+	v := m.chat_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldChatID returns the old "chat_id" field's value of the RecapLanguageVariants entity.
+// If the RecapLanguageVariants object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RecapLanguageVariantsMutation) OldChatID(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldChatID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldChatID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldChatID: %w", err)
+	}
+	return oldValue.ChatID, nil
+}
+
+// AddChatID adds i to the "chat_id" field.
+func (m *RecapLanguageVariantsMutation) AddChatID(i int64) {
+	if m.addchat_id != nil {
+		*m.addchat_id += i
+	} else {
+		m.addchat_id = &i
+	}
+}
+
+// AddedChatID returns the value that was added to the "chat_id" field in this mutation.
+func (m *RecapLanguageVariantsMutation) AddedChatID() (r int64, exists bool) {
+	v := m.addchat_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetChatID resets all changes to the "chat_id" field.
+func (m *RecapLanguageVariantsMutation) ResetChatID() {
+	m.chat_id = nil
+	m.addchat_id = nil
+}
+
+// SetDefaultLanguage sets the "default_language" field.
+func (m *RecapLanguageVariantsMutation) SetDefaultLanguage(s string) {
+	m.default_language = &s
+}
+
+// DefaultLanguage returns the value of the "default_language" field in the mutation.
+func (m *RecapLanguageVariantsMutation) DefaultLanguage() (r string, exists bool) {
+	v := m.default_language
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDefaultLanguage returns the old "default_language" field's value of the RecapLanguageVariants entity.
+// If the RecapLanguageVariants object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RecapLanguageVariantsMutation) OldDefaultLanguage(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDefaultLanguage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDefaultLanguage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDefaultLanguage: %w", err)
+	}
+	return oldValue.DefaultLanguage, nil
+}
+
+// ResetDefaultLanguage resets all changes to the "default_language" field.
+func (m *RecapLanguageVariantsMutation) ResetDefaultLanguage() {
+	m.default_language = nil
+}
+
+// SetVariantsGzip sets the "variants_gzip" field.
+func (m *RecapLanguageVariantsMutation) SetVariantsGzip(b []byte) {
+	m.variants_gzip = &b
+}
+
+// VariantsGzip returns the value of the "variants_gzip" field in the mutation.
+func (m *RecapLanguageVariantsMutation) VariantsGzip() (r []byte, exists bool) {
+	v := m.variants_gzip
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVariantsGzip returns the old "variants_gzip" field's value of the RecapLanguageVariants entity.
+// If the RecapLanguageVariants object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RecapLanguageVariantsMutation) OldVariantsGzip(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVariantsGzip is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVariantsGzip requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVariantsGzip: %w", err)
+	}
+	return oldValue.VariantsGzip, nil
+}
+
+// ResetVariantsGzip resets all changes to the "variants_gzip" field.
+func (m *RecapLanguageVariantsMutation) ResetVariantsGzip() {
+	m.variants_gzip = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *RecapLanguageVariantsMutation) SetCreatedAt(i int64) {
+	m.created_at = &i
+	m.addcreated_at = nil
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *RecapLanguageVariantsMutation) CreatedAt() (r int64, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the RecapLanguageVariants entity.
+// If the RecapLanguageVariants object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RecapLanguageVariantsMutation) OldCreatedAt(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// AddCreatedAt adds i to the "created_at" field.
+func (m *RecapLanguageVariantsMutation) AddCreatedAt(i int64) {
+	if m.addcreated_at != nil {
+		*m.addcreated_at += i
+	} else {
+		m.addcreated_at = &i
+	}
+}
+
+// AddedCreatedAt returns the value that was added to the "created_at" field in this mutation.
+func (m *RecapLanguageVariantsMutation) AddedCreatedAt() (r int64, exists bool) {
+	v := m.addcreated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *RecapLanguageVariantsMutation) ResetCreatedAt() {
+	m.created_at = nil
+	m.addcreated_at = nil
+}
+
+// Where appends a list predicates to the RecapLanguageVariantsMutation builder.
+func (m *RecapLanguageVariantsMutation) Where(ps ...predicate.RecapLanguageVariants) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the RecapLanguageVariantsMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *RecapLanguageVariantsMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.RecapLanguageVariants, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *RecapLanguageVariantsMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *RecapLanguageVariantsMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (RecapLanguageVariants).
+func (m *RecapLanguageVariantsMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *RecapLanguageVariantsMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.token != nil {
+		fields = append(fields, recaplanguagevariants.FieldToken)
+	}
+	if m.chat_id != nil {
+		fields = append(fields, recaplanguagevariants.FieldChatID)
+	}
+	if m.default_language != nil {
+		fields = append(fields, recaplanguagevariants.FieldDefaultLanguage)
+	}
+	if m.variants_gzip != nil {
+		fields = append(fields, recaplanguagevariants.FieldVariantsGzip)
+	}
+	if m.created_at != nil {
+		fields = append(fields, recaplanguagevariants.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *RecapLanguageVariantsMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case recaplanguagevariants.FieldToken:
+		return m.Token()
+	case recaplanguagevariants.FieldChatID:
+		return m.ChatID()
+	case recaplanguagevariants.FieldDefaultLanguage:
+		return m.DefaultLanguage()
+	case recaplanguagevariants.FieldVariantsGzip:
+		return m.VariantsGzip()
+	case recaplanguagevariants.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *RecapLanguageVariantsMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case recaplanguagevariants.FieldToken:
+		return m.OldToken(ctx)
+	case recaplanguagevariants.FieldChatID:
+		return m.OldChatID(ctx)
+	case recaplanguagevariants.FieldDefaultLanguage:
+		return m.OldDefaultLanguage(ctx)
+	case recaplanguagevariants.FieldVariantsGzip:
+		return m.OldVariantsGzip(ctx)
+	case recaplanguagevariants.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown RecapLanguageVariants field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *RecapLanguageVariantsMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case recaplanguagevariants.FieldToken:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetToken(v)
+		return nil
+	case recaplanguagevariants.FieldChatID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetChatID(v)
+		return nil
+	case recaplanguagevariants.FieldDefaultLanguage:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDefaultLanguage(v)
+		return nil
+	case recaplanguagevariants.FieldVariantsGzip:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVariantsGzip(v)
+		return nil
+	case recaplanguagevariants.FieldCreatedAt:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown RecapLanguageVariants field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *RecapLanguageVariantsMutation) AddedFields() []string {
+	var fields []string
+	if m.addchat_id != nil {
+		fields = append(fields, recaplanguagevariants.FieldChatID)
+	}
+	if m.addcreated_at != nil {
+		fields = append(fields, recaplanguagevariants.FieldCreatedAt)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *RecapLanguageVariantsMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case recaplanguagevariants.FieldChatID:
+		return m.AddedChatID()
+	case recaplanguagevariants.FieldCreatedAt:
+		return m.AddedCreatedAt()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *RecapLanguageVariantsMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case recaplanguagevariants.FieldChatID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddChatID(v)
+		return nil
+	case recaplanguagevariants.FieldCreatedAt:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown RecapLanguageVariants numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *RecapLanguageVariantsMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *RecapLanguageVariantsMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *RecapLanguageVariantsMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown RecapLanguageVariants nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *RecapLanguageVariantsMutation) ResetField(name string) error {
+	switch name {
+	case recaplanguagevariants.FieldToken:
+		m.ResetToken()
+		return nil
+	case recaplanguagevariants.FieldChatID:
+		m.ResetChatID()
+		return nil
+	case recaplanguagevariants.FieldDefaultLanguage:
+		m.ResetDefaultLanguage()
+		return nil
+	case recaplanguagevariants.FieldVariantsGzip:
+		m.ResetVariantsGzip()
+		return nil
+	case recaplanguagevariants.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown RecapLanguageVariants field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *RecapLanguageVariantsMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *RecapLanguageVariantsMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *RecapLanguageVariantsMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *RecapLanguageVariantsMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *RecapLanguageVariantsMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *RecapLanguageVariantsMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *RecapLanguageVariantsMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown RecapLanguageVariants unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *RecapLanguageVariantsMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown RecapLanguageVariants edge %s", name)
 }
 
 // SentMessagesMutation represents an operation that mutates the SentMessages nodes in the graph.

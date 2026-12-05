@@ -21,6 +21,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent/logchathistoriesrecap"
 	"github.com/nekomeowww/insights-bot/ent/logsummarizations"
 	"github.com/nekomeowww/insights-bot/ent/metricopenaichatcompletiontokenusage"
+	"github.com/nekomeowww/insights-bot/ent/recaplanguagevariants"
 	"github.com/nekomeowww/insights-bot/ent/sentmessages"
 	"github.com/nekomeowww/insights-bot/ent/slackoauthcredentials"
 	"github.com/nekomeowww/insights-bot/ent/telegramchat"
@@ -48,6 +49,8 @@ type Client struct {
 	LogSummarizations *LogSummarizationsClient
 	// MetricOpenAIChatCompletionTokenUsage is the client for interacting with the MetricOpenAIChatCompletionTokenUsage builders.
 	MetricOpenAIChatCompletionTokenUsage *MetricOpenAIChatCompletionTokenUsageClient
+	// RecapLanguageVariants is the client for interacting with the RecapLanguageVariants builders.
+	RecapLanguageVariants *RecapLanguageVariantsClient
 	// SentMessages is the client for interacting with the SentMessages builders.
 	SentMessages *SentMessagesClient
 	// SlackOAuthCredentials is the client for interacting with the SlackOAuthCredentials builders.
@@ -77,6 +80,7 @@ func (c *Client) init() {
 	c.LogChatHistoriesRecap = NewLogChatHistoriesRecapClient(c.config)
 	c.LogSummarizations = NewLogSummarizationsClient(c.config)
 	c.MetricOpenAIChatCompletionTokenUsage = NewMetricOpenAIChatCompletionTokenUsageClient(c.config)
+	c.RecapLanguageVariants = NewRecapLanguageVariantsClient(c.config)
 	c.SentMessages = NewSentMessagesClient(c.config)
 	c.SlackOAuthCredentials = NewSlackOAuthCredentialsClient(c.config)
 	c.TelegramChat = NewTelegramChatClient(c.config)
@@ -183,6 +187,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		LogChatHistoriesRecap:                NewLogChatHistoriesRecapClient(cfg),
 		LogSummarizations:                    NewLogSummarizationsClient(cfg),
 		MetricOpenAIChatCompletionTokenUsage: NewMetricOpenAIChatCompletionTokenUsageClient(cfg),
+		RecapLanguageVariants:                NewRecapLanguageVariantsClient(cfg),
 		SentMessages:                         NewSentMessagesClient(cfg),
 		SlackOAuthCredentials:                NewSlackOAuthCredentialsClient(cfg),
 		TelegramChat:                         NewTelegramChatClient(cfg),
@@ -214,6 +219,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		LogChatHistoriesRecap:                NewLogChatHistoriesRecapClient(cfg),
 		LogSummarizations:                    NewLogSummarizationsClient(cfg),
 		MetricOpenAIChatCompletionTokenUsage: NewMetricOpenAIChatCompletionTokenUsageClient(cfg),
+		RecapLanguageVariants:                NewRecapLanguageVariantsClient(cfg),
 		SentMessages:                         NewSentMessagesClient(cfg),
 		SlackOAuthCredentials:                NewSlackOAuthCredentialsClient(cfg),
 		TelegramChat:                         NewTelegramChatClient(cfg),
@@ -251,8 +257,9 @@ func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.ChatHistories, c.FeedbackChatHistoriesRecapsReactions,
 		c.FeedbackSummarizationsReactions, c.LogChatHistoriesRecap,
-		c.LogSummarizations, c.MetricOpenAIChatCompletionTokenUsage, c.SentMessages,
-		c.SlackOAuthCredentials, c.TelegramChat, c.TelegramChatAutoRecapsSubscribers,
+		c.LogSummarizations, c.MetricOpenAIChatCompletionTokenUsage,
+		c.RecapLanguageVariants, c.SentMessages, c.SlackOAuthCredentials,
+		c.TelegramChat, c.TelegramChatAutoRecapsSubscribers,
 		c.TelegramChatFeatureFlags, c.TelegramChatRecapsOptions,
 	} {
 		n.Use(hooks...)
@@ -265,8 +272,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.ChatHistories, c.FeedbackChatHistoriesRecapsReactions,
 		c.FeedbackSummarizationsReactions, c.LogChatHistoriesRecap,
-		c.LogSummarizations, c.MetricOpenAIChatCompletionTokenUsage, c.SentMessages,
-		c.SlackOAuthCredentials, c.TelegramChat, c.TelegramChatAutoRecapsSubscribers,
+		c.LogSummarizations, c.MetricOpenAIChatCompletionTokenUsage,
+		c.RecapLanguageVariants, c.SentMessages, c.SlackOAuthCredentials,
+		c.TelegramChat, c.TelegramChatAutoRecapsSubscribers,
 		c.TelegramChatFeatureFlags, c.TelegramChatRecapsOptions,
 	} {
 		n.Intercept(interceptors...)
@@ -288,6 +296,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.LogSummarizations.mutate(ctx, m)
 	case *MetricOpenAIChatCompletionTokenUsageMutation:
 		return c.MetricOpenAIChatCompletionTokenUsage.mutate(ctx, m)
+	case *RecapLanguageVariantsMutation:
+		return c.RecapLanguageVariants.mutate(ctx, m)
 	case *SentMessagesMutation:
 		return c.SentMessages.mutate(ctx, m)
 	case *SlackOAuthCredentialsMutation:
@@ -1103,6 +1113,139 @@ func (c *MetricOpenAIChatCompletionTokenUsageClient) mutate(ctx context.Context,
 	}
 }
 
+// RecapLanguageVariantsClient is a client for the RecapLanguageVariants schema.
+type RecapLanguageVariantsClient struct {
+	config
+}
+
+// NewRecapLanguageVariantsClient returns a client for the RecapLanguageVariants from the given config.
+func NewRecapLanguageVariantsClient(c config) *RecapLanguageVariantsClient {
+	return &RecapLanguageVariantsClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `recaplanguagevariants.Hooks(f(g(h())))`.
+func (c *RecapLanguageVariantsClient) Use(hooks ...Hook) {
+	c.hooks.RecapLanguageVariants = append(c.hooks.RecapLanguageVariants, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `recaplanguagevariants.Intercept(f(g(h())))`.
+func (c *RecapLanguageVariantsClient) Intercept(interceptors ...Interceptor) {
+	c.inters.RecapLanguageVariants = append(c.inters.RecapLanguageVariants, interceptors...)
+}
+
+// Create returns a builder for creating a RecapLanguageVariants entity.
+func (c *RecapLanguageVariantsClient) Create() *RecapLanguageVariantsCreate {
+	mutation := newRecapLanguageVariantsMutation(c.config, OpCreate)
+	return &RecapLanguageVariantsCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of RecapLanguageVariants entities.
+func (c *RecapLanguageVariantsClient) CreateBulk(builders ...*RecapLanguageVariantsCreate) *RecapLanguageVariantsCreateBulk {
+	return &RecapLanguageVariantsCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *RecapLanguageVariantsClient) MapCreateBulk(slice any, setFunc func(*RecapLanguageVariantsCreate, int)) *RecapLanguageVariantsCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &RecapLanguageVariantsCreateBulk{err: fmt.Errorf("calling to RecapLanguageVariantsClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*RecapLanguageVariantsCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &RecapLanguageVariantsCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for RecapLanguageVariants.
+func (c *RecapLanguageVariantsClient) Update() *RecapLanguageVariantsUpdate {
+	mutation := newRecapLanguageVariantsMutation(c.config, OpUpdate)
+	return &RecapLanguageVariantsUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *RecapLanguageVariantsClient) UpdateOne(rlv *RecapLanguageVariants) *RecapLanguageVariantsUpdateOne {
+	mutation := newRecapLanguageVariantsMutation(c.config, OpUpdateOne, withRecapLanguageVariants(rlv))
+	return &RecapLanguageVariantsUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *RecapLanguageVariantsClient) UpdateOneID(id uuid.UUID) *RecapLanguageVariantsUpdateOne {
+	mutation := newRecapLanguageVariantsMutation(c.config, OpUpdateOne, withRecapLanguageVariantsID(id))
+	return &RecapLanguageVariantsUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for RecapLanguageVariants.
+func (c *RecapLanguageVariantsClient) Delete() *RecapLanguageVariantsDelete {
+	mutation := newRecapLanguageVariantsMutation(c.config, OpDelete)
+	return &RecapLanguageVariantsDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *RecapLanguageVariantsClient) DeleteOne(rlv *RecapLanguageVariants) *RecapLanguageVariantsDeleteOne {
+	return c.DeleteOneID(rlv.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *RecapLanguageVariantsClient) DeleteOneID(id uuid.UUID) *RecapLanguageVariantsDeleteOne {
+	builder := c.Delete().Where(recaplanguagevariants.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &RecapLanguageVariantsDeleteOne{builder}
+}
+
+// Query returns a query builder for RecapLanguageVariants.
+func (c *RecapLanguageVariantsClient) Query() *RecapLanguageVariantsQuery {
+	return &RecapLanguageVariantsQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeRecapLanguageVariants},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a RecapLanguageVariants entity by its id.
+func (c *RecapLanguageVariantsClient) Get(ctx context.Context, id uuid.UUID) (*RecapLanguageVariants, error) {
+	return c.Query().Where(recaplanguagevariants.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *RecapLanguageVariantsClient) GetX(ctx context.Context, id uuid.UUID) *RecapLanguageVariants {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *RecapLanguageVariantsClient) Hooks() []Hook {
+	return c.hooks.RecapLanguageVariants
+}
+
+// Interceptors returns the client interceptors.
+func (c *RecapLanguageVariantsClient) Interceptors() []Interceptor {
+	return c.inters.RecapLanguageVariants
+}
+
+func (c *RecapLanguageVariantsClient) mutate(ctx context.Context, m *RecapLanguageVariantsMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&RecapLanguageVariantsCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&RecapLanguageVariantsUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&RecapLanguageVariantsUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&RecapLanguageVariantsDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown RecapLanguageVariants mutation op: %q", m.Op())
+	}
+}
+
 // SentMessagesClient is a client for the SentMessages schema.
 type SentMessagesClient struct {
 	config
@@ -1906,16 +2049,16 @@ type (
 	hooks struct {
 		ChatHistories, FeedbackChatHistoriesRecapsReactions,
 		FeedbackSummarizationsReactions, LogChatHistoriesRecap, LogSummarizations,
-		MetricOpenAIChatCompletionTokenUsage, SentMessages, SlackOAuthCredentials,
-		TelegramChat, TelegramChatAutoRecapsSubscribers, TelegramChatFeatureFlags,
-		TelegramChatRecapsOptions []ent.Hook
+		MetricOpenAIChatCompletionTokenUsage, RecapLanguageVariants, SentMessages,
+		SlackOAuthCredentials, TelegramChat, TelegramChatAutoRecapsSubscribers,
+		TelegramChatFeatureFlags, TelegramChatRecapsOptions []ent.Hook
 	}
 	inters struct {
 		ChatHistories, FeedbackChatHistoriesRecapsReactions,
 		FeedbackSummarizationsReactions, LogChatHistoriesRecap, LogSummarizations,
-		MetricOpenAIChatCompletionTokenUsage, SentMessages, SlackOAuthCredentials,
-		TelegramChat, TelegramChatAutoRecapsSubscribers, TelegramChatFeatureFlags,
-		TelegramChatRecapsOptions []ent.Interceptor
+		MetricOpenAIChatCompletionTokenUsage, RecapLanguageVariants, SentMessages,
+		SlackOAuthCredentials, TelegramChat, TelegramChatAutoRecapsSubscribers,
+		TelegramChatFeatureFlags, TelegramChatRecapsOptions []ent.Interceptor
 	}
 )
 

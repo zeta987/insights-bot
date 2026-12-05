@@ -142,6 +142,19 @@ func (h *Handlers) handleChatMigrationFrom(c *tgbot.Context) (tgbot.Response, er
 		return nil
 	}())
 	may.Invoke(func() error {
+		err := h.chatHistories.MigrateRecapLanguageVariantsOfChatFromChatIDToChatID(fromChatID, toChatID)
+		if err != nil {
+			return fmt.Errorf("failed to migrate all recap language variants of chat from chat id %d to chat id %d: %w", fromChatID, toChatID, err)
+		}
+
+		h.logger.Info("successfully migrated recap language variants of chat",
+			zap.Int64("from_chat_id", fromChatID),
+			zap.Int64("to_chat_id", toChatID),
+		)
+
+		return nil
+	}())
+	may.Invoke(func() error {
 		err := h.logs.MigrateLogsOfChatFromChatIDToChatID(fromChatID, toChatID)
 		if err != nil {
 			return fmt.Errorf("failed to migrate all logs of chat from chat id %d to chat id %d: %w", fromChatID, toChatID, err)

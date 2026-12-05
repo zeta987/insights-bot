@@ -18,6 +18,7 @@ import (
 	"github.com/nekomeowww/insights-bot/ent/logchathistoriesrecap"
 	"github.com/nekomeowww/insights-bot/ent/logsummarizations"
 	"github.com/nekomeowww/insights-bot/ent/metricopenaichatcompletiontokenusage"
+	"github.com/nekomeowww/insights-bot/ent/recaplanguagevariants"
 	"github.com/nekomeowww/insights-bot/ent/sentmessages"
 	"github.com/nekomeowww/insights-bot/ent/slackoauthcredentials"
 	"github.com/nekomeowww/insights-bot/ent/telegramchat"
@@ -90,6 +91,7 @@ func checkColumn(table, column string) error {
 			logchathistoriesrecap.Table:                logchathistoriesrecap.ValidColumn,
 			logsummarizations.Table:                    logsummarizations.ValidColumn,
 			metricopenaichatcompletiontokenusage.Table: metricopenaichatcompletiontokenusage.ValidColumn,
+			recaplanguagevariants.Table:                recaplanguagevariants.ValidColumn,
 			sentmessages.Table:                         sentmessages.ValidColumn,
 			slackoauthcredentials.Table:                slackoauthcredentials.ValidColumn,
 			telegramchat.Table:                         telegramchat.ValidColumn,

@@ -121,6 +121,16 @@ func (h *Handlers) handleBotLeftChat(chatID int64) {
 		return nil
 	}())
 	may.Invoke(func() error {
+		err := h.chatHistories.DeleteAllRecapLanguageVariantsByChatID(chatID)
+		if err != nil {
+			return fmt.Errorf("failed to delete all recap language variants by chat id %d: %w", chatID, err)
+		}
+
+		h.logger.Info("deleted all recap language variants by chat id", zap.Int64("chat_id", chatID))
+
+		return nil
+	}())
+	may.Invoke(func() error {
 		err := h.logs.PruneAllLogsContentForChatID(chatID)
 		if err != nil {
 			return fmt.Errorf("failed to prune all related content for chat id %d: %w", chatID, err)
