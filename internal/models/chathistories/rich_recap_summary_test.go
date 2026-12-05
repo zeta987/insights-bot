@@ -281,3 +281,67 @@ func TestRichRecapReuseLineFormatsAge(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRichRecapSummaryIncludesTranslationModelInfoAcrossAllLocales(t *testing.T) {
+	expectedModelInfo := map[string]string{
+		i18n.LanguageEnglish: "<details><summary>Model info</summary>\n\n" +
+			"- Condensed summary: condensedModel\n" +
+			"- Detailed summary: detailModel\n" +
+			"- Translation model: " + EscapeRichMarkdownText("gemini-3.5-flash-lite") + "\n" +
+			"- Check model: checkModel\n\n" +
+			"</details>",
+		i18n.LanguageTraditionalChinese: "<details><summary>模型資訊</summary>\n\n" +
+			"- 濃縮總結：condensedModel\n" +
+			"- 詳細總結：detailModel\n" +
+			"- 翻譯模型：" + EscapeRichMarkdownText("gemini-3.5-flash-lite") + "\n" +
+			"- 校對模型：checkModel\n\n" +
+			"</details>",
+		i18n.LanguageSimplifiedChinese: "<details><summary>模型信息</summary>\n\n" +
+			"- 浓缩总结：condensedModel\n" +
+			"- 详细总结：detailModel\n" +
+			"- 翻译模型：" + EscapeRichMarkdownText("gemini-3.5-flash-lite") + "\n" +
+			"- 校对模型：checkModel\n\n" +
+			"</details>",
+	}
+
+	for _, language := range i18n.SupportedUILanguages() {
+		t.Run(language, func(t *testing.T) {
+			summary := BuildRichRecapSummary(RichRecapSummaryConfig{
+				Locale:           testRecapLocale(t, language),
+				Title:            "測試群",
+				Hours:            2,
+				Automatic:        true,
+				CondensedSummary: "摘要",
+				CondensedTrace: &openai.CondensedExecutionTrace{
+					Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "condensedModel"},
+					Check: openai.ConditionalModelExecutionTrace{
+						Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "checkAlias"},
+					},
+				},
+				RecapTrace: &openai.RecapExecutionTrace{
+					Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"},
+				},
+				TranslationTraces: []*openai.TranslationExecutionTrace{
+					{
+						Generation: openai.GenerationModelExecutionTrace{
+							PrimaryModel:     "gemini-3.5-flash-lite",
+							PrimaryUsedModel: "gemini-3.5-flash-lite",
+						},
+						Check: openai.ConditionalModelExecutionTrace{
+							Attempted: true,
+							Succeeded: true,
+							Generation: openai.GenerationModelExecutionTrace{
+								PrimaryModel:     "checkAlias",
+								PrimaryUsedModel: "checkModel",
+							},
+						},
+					},
+				},
+			})
+
+			messages := ComposeRichRecapMessages(summary, []string{"詳細內容"})
+			require.Len(t, messages, 1)
+			require.True(t, strings.HasSuffix(messages[0], expectedModelInfo[language]), messages[0])
+		})
+	}
+}

@@ -27,6 +27,7 @@ type RichRecapSummaryConfig struct {
 	SubscriptionChatTitle string
 	CondensedTrace        *openai.CondensedExecutionTrace
 	RecapTrace            *openai.RecapExecutionTrace
+	TranslationTraces     []*openai.TranslationExecutionTrace
 	// RecapReuse adds a model-info line when earlier recaps were merged.
 	RecapReuse *RecapReuse
 }
@@ -157,7 +158,7 @@ func BuildRichRecapSummary(config RichRecapSummaryConfig) RichRecapSummary {
 	summary := RichRecapSummary{
 		intro:     strings.Join(intro, "\n\n"),
 		condensed: SanitizeCondensedRecapMarkdown(cleanCondensedSummaryForDisplay(config.CondensedSummary)),
-		modelInfo: BuildRichRecapModelInfo(locale, config.CondensedTrace, config.RecapTrace),
+		modelInfo: BuildRichRecapModelInfoWithTranslations(locale, config.CondensedTrace, config.RecapTrace, config.TranslationTraces),
 		labels:    newRichRecapFoldLabels(locale),
 	}
 	if config.GeneralGroupNotice {

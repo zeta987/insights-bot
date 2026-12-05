@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nekomeowww/insights-bot/internal/thirdparty/openai"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/stretchr/testify/require"
 )
 
@@ -306,4 +307,229 @@ func TestGenerationModelNameDisplay(t *testing.T) {
 			require.Equal(t, table.expected, generationModelNames(&trace))
 		})
 	}
+}
+
+func TestBuildRichRecapModelInfoWithTranslationsRendersAllThreeLocalesAndMergesModels(t *testing.T) {
+	expected := map[string]string{
+		i18n.LanguageEnglish: strings.Join([]string{
+			"- Condensed summary: condensedModel",
+			"- Detailed summary: detailModel",
+			"- Translation model: " + EscapeRichMarkdownText("gemini-3.5-flash-lite, gemini-3.5-flash-backup"),
+			"- Check model: " + EscapeRichMarkdownText("checkCondensed, checkTranslationPrimary, checkTranslationBackup"),
+		}, "\n"),
+		i18n.LanguageTraditionalChinese: strings.Join([]string{
+			"- 濃縮總結：condensedModel",
+			"- 詳細總結：detailModel",
+			"- 翻譯模型：" + EscapeRichMarkdownText("gemini-3.5-flash-lite、gemini-3.5-flash-backup"),
+			"- 校對模型：" + EscapeRichMarkdownText("checkCondensed、checkTranslationPrimary、checkTranslationBackup"),
+		}, "\n"),
+		i18n.LanguageSimplifiedChinese: strings.Join([]string{
+			"- 浓缩总结：condensedModel",
+			"- 详细总结：detailModel",
+			"- 翻译模型：" + EscapeRichMarkdownText("gemini-3.5-flash-lite、gemini-3.5-flash-backup"),
+			"- 校对模型：" + EscapeRichMarkdownText("checkCondensed、checkTranslationPrimary、checkTranslationBackup"),
+		}, "\n"),
+	}
+
+	condensedTrace := &openai.CondensedExecutionTrace{
+		Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "condensedModel"},
+		Check: openai.ConditionalModelExecutionTrace{
+			Attempted: true,
+			Succeeded: true,
+			Generation: openai.GenerationModelExecutionTrace{
+				PrimaryModel:     "checkCondensed",
+				PrimaryUsedModel: "checkCondensed",
+			},
+		},
+	}
+	recapTrace := &openai.RecapExecutionTrace{
+		Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"},
+	}
+	translationTraces := []*openai.TranslationExecutionTrace{
+		{
+			Generation: openai.GenerationModelExecutionTrace{
+				PrimaryModel:     "gemini-3.5-flash-lite",
+				PrimaryUsedModel: "gemini-3.5-flash-lite",
+			},
+			Check: openai.ConditionalModelExecutionTrace{
+				Attempted: true,
+				Succeeded: true,
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel:     "checkTranslationPrimary",
+					PrimaryUsedModel: "checkTranslationPrimary",
+				},
+			},
+		},
+		{
+			Generation: openai.GenerationModelExecutionTrace{
+				PrimaryModel:         "gemini-3.5-flash-lite",
+				PrimaryFailed:        true,
+				BackupModel:          "gemini-3.5-flash-backup",
+				BackupUsed:           true,
+				BackupRequestedModel: "gemini-3.5-flash-backup",
+				BackupUsedModel:      "gemini-3.5-flash-backup",
+				BackupSucceeded:      true,
+			},
+			Check: openai.ConditionalModelExecutionTrace{
+				Attempted: true,
+				Succeeded: true,
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel:         "checkTranslationPrimary",
+					PrimaryFailed:        true,
+					BackupModel:          "checkTranslationBackup",
+					BackupUsed:           true,
+					BackupRequestedModel: "checkTranslationBackup",
+					BackupUsedModel:      "checkTranslationBackup",
+					BackupSucceeded:      true,
+				},
+			},
+		},
+	}
+
+	for _, language := range i18n.SupportedUILanguages() {
+		t.Run(language, func(t *testing.T) {
+			info := BuildRichRecapModelInfoWithTranslations(
+				testRecapLocale(t, language),
+				condensedTrace,
+				recapTrace,
+				translationTraces,
+			)
+			require.Equal(t, expected[language], info)
+		})
+	}
+}
+
+func TestBuildRichRecapModelInfoWithTranslationsDeduplicatesAndOverridesStandbyCheck(t *testing.T) {
+	info := BuildRichRecapModelInfoWithTranslations(
+		testRecapLocale(t, i18n.LanguageEnglish),
+		&openai.CondensedExecutionTrace{
+			Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "condensedModel"},
+			Check: openai.ConditionalModelExecutionTrace{
+				Attempted: false,
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel: "checkAlias",
+				},
+			},
+		},
+		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
+		[]*openai.TranslationExecutionTrace{
+			{
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel:     "gemini-3.5-flash-lite",
+					PrimaryUsedModel: "gemini-3.5-flash-lite",
+				},
+				Check: openai.ConditionalModelExecutionTrace{
+					Attempted: true,
+					Succeeded: true,
+					Generation: openai.GenerationModelExecutionTrace{
+						PrimaryModel:     "checkAlias",
+						PrimaryUsedModel: "resolvedCheck",
+					},
+				},
+			},
+			{
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel:     "gemini-3.5-flash-lite",
+					PrimaryUsedModel: "gemini-3.5-flash-lite",
+				},
+				Check: openai.ConditionalModelExecutionTrace{
+					Attempted: true,
+					Succeeded: true,
+					Generation: openai.GenerationModelExecutionTrace{
+						PrimaryModel:     "checkAlias",
+						PrimaryUsedModel: "resolvedCheck",
+					},
+				},
+			},
+		},
+	)
+
+	require.Equal(t, strings.Join([]string{
+		"- Condensed summary: condensedModel",
+		"- Detailed summary: detailModel",
+		"- Translation model: " + EscapeRichMarkdownText("gemini-3.5-flash-lite"),
+		"- Check model: resolvedCheck",
+	}, "\n"), info)
+}
+
+func TestBuildRichRecapModelInfoWithTranslationsReportsUnavailableWhenAllTranslationsFail(t *testing.T) {
+	info := BuildRichRecapModelInfoWithTranslations(
+		testRecapLocale(t, i18n.LanguageEnglish),
+		&openai.CondensedExecutionTrace{
+			Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "condensedModel"},
+			Check: openai.ConditionalModelExecutionTrace{
+				Generation: openai.GenerationModelExecutionTrace{PrimaryModel: "checkModel"},
+			},
+		},
+		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
+		[]*openai.TranslationExecutionTrace{
+			{
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel:    "gemini-3.5-flash-lite",
+					PrimaryFailed:   true,
+					BackupModel:     "backupModel",
+					BackupUsed:      true,
+					BackupSucceeded: false,
+				},
+				Check: openai.ConditionalModelExecutionTrace{
+					Attempted: false,
+					Generation: openai.GenerationModelExecutionTrace{
+						PrimaryModel: "checkModel",
+					},
+				},
+			},
+		},
+	)
+
+	require.Equal(t, strings.Join([]string{
+		"- Condensed summary: condensedModel",
+		"- Detailed summary: detailModel",
+		"- Translation model: Unavailable",
+		"- Check model: checkModel",
+	}, "\n"), info)
+}
+
+func TestBuildRichRecapModelInfoWithTranslationsHandlesUnconfiguredCheckAndNilEntries(t *testing.T) {
+	// Only nil entries keep the original 3-line format without a translation line.
+	noTranslations := BuildRichRecapModelInfoWithTranslations(
+		testRecapLocale(t, i18n.LanguageEnglish),
+		&openai.CondensedExecutionTrace{
+			Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "condensedModel"},
+		},
+		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
+		[]*openai.TranslationExecutionTrace{nil},
+	)
+	require.Equal(t, strings.Join([]string{
+		"- Condensed summary: condensedModel",
+		"- Detailed summary: detailModel",
+		"- Check model: Not configured",
+	}, "\n"), noTranslations)
+
+	// When CHECK_MODEL is not configured, TranslateRecap exits before generation
+	// runs; translation reports Unavailable and check reports Not configured.
+	earlyFail := BuildRichRecapModelInfoWithTranslations(
+		testRecapLocale(t, i18n.LanguageEnglish),
+		&openai.CondensedExecutionTrace{
+			Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "condensedModel"},
+		},
+		&openai.RecapExecutionTrace{Generation: openai.GenerationModelExecutionTrace{PrimaryUsedModel: "detailModel"}},
+		[]*openai.TranslationExecutionTrace{
+			{
+				Generation: openai.GenerationModelExecutionTrace{
+					PrimaryModel: "gemini-3.5-flash-lite",
+				},
+				Check: openai.ConditionalModelExecutionTrace{
+					Attempted:     true,
+					Succeeded:     false,
+					FailureReason: openai.ErrCheckModelNotConfigured.Error(),
+				},
+			},
+		},
+	)
+	require.Equal(t, strings.Join([]string{
+		"- Condensed summary: condensedModel",
+		"- Detailed summary: detailModel",
+		"- Translation model: Unavailable",
+		"- Check model: Not configured",
+	}, "\n"), earlyFail)
 }

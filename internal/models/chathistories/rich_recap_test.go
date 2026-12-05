@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 	"github.com/stretchr/testify/require"
 )
@@ -421,4 +423,579 @@ func TestComposeRichRecapMessagesMovesOversizedIntroIntoItsOwnMessages(t *testin
 	require.NotContains(t, messages[0], "<details>")
 	require.True(t, strings.HasSuffix(messages[1], richRecapFold(richRecapDetailedFoldLabel, "Detailed summary")))
 	require.Equal(t, RichMessageByteLimit/3+1, strings.Count(strings.Join(messages, ""), "濃"))
+}
+
+func TestNextRecapLanguageFollowsCanonicalRotationAcrossAvailableLanguages(t *testing.T) {
+	allThree := []string{i18n.LanguageSimplifiedChinese, "ja", i18n.LanguageEnglish, i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}
+
+	tables := []struct {
+		name      string
+		current   string
+		available []string
+		wantNext  string
+		wantOK    bool
+	}{
+		{name: "full cycle en to zh-TW", current: i18n.LanguageEnglish, available: allThree, wantNext: i18n.LanguageTraditionalChinese, wantOK: true},
+		{name: "full cycle zh-TW to zh-CN", current: i18n.LanguageTraditionalChinese, available: allThree, wantNext: i18n.LanguageSimplifiedChinese, wantOK: true},
+		{name: "full cycle zh-CN to en", current: i18n.LanguageSimplifiedChinese, available: allThree, wantNext: i18n.LanguageEnglish, wantOK: true},
+		{name: "degraded en and zh-TW from en", current: i18n.LanguageEnglish, available: []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}, wantNext: i18n.LanguageTraditionalChinese, wantOK: true},
+		{name: "degraded en and zh-TW from zh-TW", current: i18n.LanguageTraditionalChinese, available: []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}, wantNext: i18n.LanguageEnglish, wantOK: true},
+		{name: "degraded en and zh-CN from en", current: i18n.LanguageEnglish, available: []string{i18n.LanguageEnglish, i18n.LanguageSimplifiedChinese}, wantNext: i18n.LanguageSimplifiedChinese, wantOK: true},
+		{name: "degraded en and zh-CN from zh-CN", current: i18n.LanguageSimplifiedChinese, available: []string{i18n.LanguageEnglish, i18n.LanguageSimplifiedChinese}, wantNext: i18n.LanguageEnglish, wantOK: true},
+		{name: "degraded zh-TW and zh-CN from zh-TW", current: i18n.LanguageTraditionalChinese, available: []string{i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}, wantNext: i18n.LanguageSimplifiedChinese, wantOK: true},
+		{name: "degraded zh-TW and zh-CN from zh-CN", current: i18n.LanguageSimplifiedChinese, available: []string{i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}, wantNext: i18n.LanguageTraditionalChinese, wantOK: true},
+		{name: "single language cannot cycle", current: i18n.LanguageEnglish, available: []string{i18n.LanguageEnglish}, wantNext: "", wantOK: false},
+		{name: "duplicate single language cannot cycle", current: i18n.LanguageEnglish, available: []string{i18n.LanguageEnglish, i18n.LanguageEnglish, "fr"}, wantNext: "", wantOK: false},
+		{name: "empty available list", current: i18n.LanguageEnglish, available: nil, wantNext: "", wantOK: false},
+		{name: "unsupported current language", current: "fr", available: allThree, wantNext: "", wantOK: false},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			next, ok := NextRecapLanguage(table.current, table.available)
+			require.Equal(t, table.wantOK, ok)
+			require.Equal(t, table.wantNext, next)
+		})
+	}
+}
+
+func TestRecapLanguageCallbackDataValidationAndParsing(t *testing.T) {
+	data, err := BuildRecapLanguageCallbackData("ab12_cd-34", i18n.LanguageTraditionalChinese)
+	require.NoError(t, err)
+	require.Equal(t, "rl:ab12_cd-34:zh-TW", data)
+
+	token, lang, ok := ParseRecapLanguageCallbackData(data)
+	require.True(t, ok)
+	require.Equal(t, "ab12_cd-34", token)
+	require.Equal(t, i18n.LanguageTraditionalChinese, lang)
+
+	// Exact 64-byte limit: len("rl:") + 55 + len(":") + len("zh-TW") == 64.
+	maxToken := strings.Repeat("t", RecapLanguageCallbackDataMaxBytes-len(RecapLanguageCallbackPrefix)-1-len(i18n.LanguageTraditionalChinese))
+	maxData, err := BuildRecapLanguageCallbackData(maxToken, i18n.LanguageTraditionalChinese)
+	require.NoError(t, err)
+	require.Len(t, maxData, RecapLanguageCallbackDataMaxBytes)
+
+	parsedToken, parsedLang, ok := ParseRecapLanguageCallbackData(maxData)
+	require.True(t, ok)
+	require.Equal(t, maxToken, parsedToken)
+	require.Equal(t, i18n.LanguageTraditionalChinese, parsedLang)
+
+	// One byte over the 64-byte limit is rejected by both builder and parser.
+	overlongToken := maxToken + "x"
+	_, err = BuildRecapLanguageCallbackData(overlongToken, i18n.LanguageTraditionalChinese)
+	require.Error(t, err)
+	_, _, ok = ParseRecapLanguageCallbackData(RecapLanguageCallbackPrefix + overlongToken + ":" + i18n.LanguageTraditionalChinese)
+	require.False(t, ok)
+
+	invalidCases := []struct {
+		token string
+		lang  string
+	}{
+		{token: "", lang: i18n.LanguageEnglish},
+		{token: "   ", lang: i18n.LanguageEnglish},
+		{token: "bad:tok", lang: i18n.LanguageEnglish},
+		{token: "bad tok", lang: i18n.LanguageEnglish},
+		{token: "bad\ntok", lang: i18n.LanguageEnglish},
+		{token: "bad\x00tok", lang: i18n.LanguageEnglish},
+		{token: "oktok", lang: "fr"},
+		{token: "oktok", lang: ""},
+	}
+
+	for _, invalid := range invalidCases {
+		_, err := BuildRecapLanguageCallbackData(invalid.token, invalid.lang)
+		require.Error(t, err, "token=%q lang=%q", invalid.token, invalid.lang)
+
+		_, _, ok := ParseRecapLanguageCallbackData(RecapLanguageCallbackPrefix + invalid.token + ":" + invalid.lang)
+		require.False(t, ok, "token=%q lang=%q", invalid.token, invalid.lang)
+	}
+
+	_, _, ok = ParseRecapLanguageCallbackData("other:tok:en")
+	require.False(t, ok)
+}
+
+func TestBuildRecapLanguageButtonRowRendersExactMarkupAndEscapesAttributes(t *testing.T) {
+	allThree := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}
+
+	expected := map[string]string{
+		i18n.LanguageEnglish: "<tg-button-row align=\"left\">\n" +
+			"<tg-button type=\"callback_data\" data=\"rl:ab12cd34:zh-TW\">🔄 繁體中文</tg-button>\n" +
+			"</tg-button-row>",
+		i18n.LanguageTraditionalChinese: "<tg-button-row align=\"left\">\n" +
+			"<tg-button type=\"callback_data\" data=\"rl:ab12cd34:zh-CN\">🔄 简体中文</tg-button>\n" +
+			"</tg-button-row>",
+		i18n.LanguageSimplifiedChinese: "<tg-button-row align=\"left\">\n" +
+			"<tg-button type=\"callback_data\" data=\"rl:ab12cd34:en\">🔄 English</tg-button>\n" +
+			"</tg-button-row>",
+	}
+
+	for current, want := range expected {
+		t.Run(current, func(t *testing.T) {
+			row, err := BuildRecapLanguageButtonRow("ab12cd34", current, allThree)
+			require.NoError(t, err)
+			require.Equal(t, want, row)
+		})
+	}
+
+	// Fewer than 2 verified languages omits the button row cleanly without error.
+	omitted, err := BuildRecapLanguageButtonRow("", i18n.LanguageEnglish, []string{i18n.LanguageEnglish})
+	require.NoError(t, err)
+	require.Empty(t, omitted)
+
+	// HTML-sensitive characters in token are escaped inside the data attribute.
+	escapedRow, err := BuildRecapLanguageButtonRow(`tok"1&<x>`, i18n.LanguageEnglish, allThree)
+	require.NoError(t, err)
+	require.Equal(t,
+		"<tg-button-row align=\"left\">\n"+
+			"<tg-button type=\"callback_data\" data=\"rl:tok&#34;1&amp;&lt;x&gt;:zh-TW\">🔄 繁體中文</tg-button>\n"+
+			"</tg-button-row>",
+		escapedRow,
+	)
+
+	// Invalid or overlong callback data fails cleanly when cycling is active.
+	_, err = BuildRecapLanguageButtonRow(strings.Repeat("z", 60), i18n.LanguageEnglish, allThree)
+	require.Error(t, err)
+
+	_, err = BuildRecapLanguageButtonRow("ab12cd34", "fr", allThree)
+	require.Error(t, err)
+}
+
+func TestComposeRichRecapMessagesWithLanguageButtonPlacesButtonBelowFoldsAndOmitsForSingleLanguage(t *testing.T) {
+	summary := RichRecapSummary{
+		intro:     "# Chat recap: Ops\n\n_Automatic recap_",
+		condensed: "Short condensed summary",
+		modelInfo: "- Condensed summary: m1\n- Detailed summary: m2",
+	}
+	detailed := []string{"## Topic\n\nDetail body [1](https://t.me/c/123/456)"}
+	allThree := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}
+
+	messages, err := ComposeRichRecapMessagesWithLanguageButton(summary, detailed, RichRecapLanguageButtonConfig{
+		CurrentLanguage:    i18n.LanguageEnglish,
+		AvailableLanguages: allThree,
+		Token:              "tok123",
+	})
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	requireValidRichRecapMessages(t, messages)
+
+	wantButton, err := BuildRecapLanguageButtonRow("tok123", i18n.LanguageEnglish, allThree)
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(messages[0], "</details>\n\n"+wantButton), messages[0])
+	require.Equal(t, 3, strings.Count(messages[0], "<details>"))
+
+	// Single verified language omits the button completely.
+	tokenCalled := false
+	singleMessages, err := ComposeRichRecapMessagesWithLanguageButton(summary, detailed, RichRecapLanguageButtonConfig{
+		CurrentLanguage:    i18n.LanguageEnglish,
+		AvailableLanguages: []string{i18n.LanguageEnglish},
+		TokenForPart: func(int) (string, error) {
+			tokenCalled = true
+			return "unused", nil
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, tokenCalled)
+	require.Equal(t, ComposeRichRecapMessages(summary, detailed), singleMessages)
+	require.NotContains(t, singleMessages[0], "<tg-button-row")
+
+	// Empty recap never emits a button-only orphan message.
+	emptyMessages, err := ComposeRichRecapMessagesWithLanguageButton(RichRecapSummary{}, nil, RichRecapLanguageButtonConfig{
+		CurrentLanguage:    i18n.LanguageEnglish,
+		AvailableLanguages: allThree,
+		Token:              "tok123",
+	})
+	require.NoError(t, err)
+	require.Empty(t, emptyMessages)
+}
+
+func TestComposeRichRecapMessagesWithLanguageButtonReservesByteBudgetAt30KBBoundary(t *testing.T) {
+	allThree := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}
+	buttonRow, err := BuildRecapLanguageButtonRow("tok_edge", i18n.LanguageEnglish, allThree)
+	require.NoError(t, err)
+
+	modelInfo := "- Condensed summary: condensedModel\n- Detailed summary: detailModel"
+	modelInfoFold := richRecapFold(richRecapModelInfoFoldLabel, modelInfo)
+	detailFoldSize := len(richRecapFold(richRecapDetailedFoldLabel, ""))
+	reserved := len("\n\n") + len(buttonRow)
+	summary := RichRecapSummary{modelInfo: modelInfo}
+	cfg := RichRecapLanguageButtonConfig{
+		CurrentLanguage:    i18n.LanguageEnglish,
+		AvailableLanguages: allThree,
+		Token:              "tok_edge",
+	}
+
+	// Exact fit: detail + "\n\n" + modelInfoFold + "\n\n" + buttonRow == RichMessageByteLimit.
+	exactDetailLen := RichMessageByteLimit - detailFoldSize - len("\n\n") - len(modelInfoFold) - reserved
+	fitting, err := ComposeRichRecapMessagesWithLanguageButton(summary, []string{strings.Repeat("a", exactDetailLen)}, cfg)
+	require.NoError(t, err)
+	require.Len(t, fitting, 1)
+	require.Len(t, fitting[0], RichMessageByteLimit)
+	requireValidRichRecapMessages(t, fitting)
+	require.True(t, strings.HasSuffix(fitting[0], modelInfoFold+"\n\n"+buttonRow))
+
+	// One byte over: modelInfo moves cleanly to part 2 rather than letting the
+	// button row split into a button-only trailing orphan message.
+	overflowing, err := ComposeRichRecapMessagesWithLanguageButton(summary, []string{strings.Repeat("a", exactDetailLen+1)}, cfg)
+	require.NoError(t, err)
+	require.Len(t, overflowing, 2)
+	requireValidRichRecapMessages(t, overflowing)
+
+	for idx, part := range overflowing {
+		require.True(t, strings.HasSuffix(part, "\n\n"+buttonRow), "part %d missing button row", idx)
+		plain := RichMarkdownToPlainText(part)
+		require.NotEmpty(t, plain, "part %d must never be a button-only orphan", idx)
+		require.NotEmpty(t, SplitPlainText(plain, tgbot.MessageLengthLimit), "part %d plain-text fallback must be non-empty", idx)
+		require.NotContains(t, plain, "tg-button")
+		require.NotContains(t, plain, "rl:")
+	}
+
+	require.Contains(t, overflowing[1], modelInfoFold)
+}
+
+func TestComposeRichRecapMessagesWithLanguageButtonAssignsIndependentTokenPerPart(t *testing.T) {
+	allThree := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}
+	firstBlock := "## Topic A\n\n" + strings.Repeat("a", 17000)
+	secondBlock := "## Topic B\n\n" + strings.Repeat("b", 17000)
+
+	seenIndices := make([]int, 0, 2)
+	parts, err := ComposeRichRecapMessagesWithLanguageButton(
+		RichRecapSummary{intro: "# Chat recap", condensed: "Brief", modelInfo: "- Condensed summary: m1"},
+		[]string{firstBlock + "\n\n" + secondBlock},
+		RichRecapLanguageButtonConfig{
+			CurrentLanguage:    i18n.LanguageEnglish,
+			AvailableLanguages: allThree,
+			TokenForPart: func(partIndex int) (string, error) {
+				seenIndices = append(seenIndices, partIndex)
+				return fmt.Sprintf("parttok_%d", partIndex), nil
+			},
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, parts, 2)
+	require.Equal(t, []int{0, 1}, seenIndices)
+	requireValidRichRecapMessages(t, parts)
+
+	require.Contains(t, parts[0], `data="rl:parttok_0:zh-TW"`)
+	require.NotContains(t, parts[0], "parttok_1")
+	require.Contains(t, parts[1], `data="rl:parttok_1:zh-TW"`)
+	require.NotContains(t, parts[1], "parttok_0")
+}
+
+func TestComposeMultilingualRichRecapPartsBoundsExpandedVariantAndAlignsShrunkVariant(t *testing.T) {
+	t.Run("default 1 part bounds expanded translation to 1 part within 30KB", func(t *testing.T) {
+		enSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageEnglish),
+			Title:            "Core Group",
+			Hours:            4,
+			Automatic:        true,
+			CondensedSummary: "English condensed summary.",
+		})
+		zhTWSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageTraditionalChinese),
+			Title:            "Core Group",
+			Hours:            4,
+			Automatic:        true,
+			CondensedSummary: "繁體中文濃縮總結。",
+		})
+		zhCNSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageSimplifiedChinese),
+			Title:            "Core Group",
+			Hours:            4,
+			Automatic:        true,
+			CondensedSummary: "简体中文浓缩总结。",
+		})
+
+		enDetail := "## Topic\n\n" + strings.Repeat("English discussion item. ", 700) + "[1](https://t.me/c/123/10)"
+		// CJK takes 3 bytes per char: ~36 KB exceeds a single 30 KB rich message.
+		zhTWDetail := "## 主題\n\n" + strings.Repeat("這是一段很長的繁體中文討論內容，包含參考連結 [1](https://t.me/c/123/10)。", 420)
+		zhCNDetail := "## 主题\n\n" + strings.Repeat("这是一段很长的简体中文讨论内容。", 400)
+
+		require.Less(t, len(enDetail), RichMessageByteLimit-2000)
+		require.Greater(t, len(zhTWDetail), RichMessageByteLimit)
+
+		partVariants, err := ComposeMultilingualRichRecapParts(
+			i18n.LanguageEnglish,
+			map[string]RichRecapLanguageVariantInput{
+				i18n.LanguageEnglish:            {Summary: enSummary, DetailedSummaries: []string{enDetail}},
+				i18n.LanguageTraditionalChinese: {Summary: zhTWSummary, DetailedSummaries: []string{zhTWDetail}},
+				i18n.LanguageSimplifiedChinese:  {Summary: zhCNSummary, DetailedSummaries: []string{zhCNDetail}},
+			},
+			func(partIndex int) (string, error) {
+				return fmt.Sprintf("single_%d", partIndex), nil
+			},
+		)
+		require.NoError(t, err)
+		require.Len(t, partVariants, 1)
+
+		part := partVariants[0]
+		require.Equal(t, "single_0", part.Token)
+		require.Equal(t, part.Variants[i18n.LanguageEnglish], part.DefaultMessage)
+		require.Len(t, part.Variants, 3)
+
+		// Verify cycling buttons on the shared token: en -> zh-TW -> zh-CN -> en.
+		require.Contains(t, part.Variants[i18n.LanguageEnglish], `data="rl:single_0:zh-TW">🔄 繁體中文</tg-button>`)
+		require.Contains(t, part.Variants[i18n.LanguageTraditionalChinese], `data="rl:single_0:zh-CN">🔄 简体中文</tg-button>`)
+		require.Contains(t, part.Variants[i18n.LanguageSimplifiedChinese], `data="rl:single_0:en">🔄 English</tg-button>`)
+
+		for lang, body := range part.Variants {
+			requireValidRichRecapMessages(t, []string{body})
+			// Model info fold and condensed fold survive bounding.
+			require.GreaterOrEqual(t, strings.Count(body, "<details>"), 3, "lang %s missing folds", lang)
+			// Citation links must never be half-cut.
+			require.Equal(t, strings.Count(body, "[1]("), strings.Count(body, "[1](https://t.me/c/123/10)"), "lang %s split citation link", lang)
+
+			plain := RichMarkdownToPlainText(body)
+			require.NotEmpty(t, SplitPlainText(plain, tgbot.MessageLengthLimit), "lang %s empty plain fallback", lang)
+			require.NotContains(t, plain, "tg-button")
+			require.NotContains(t, plain, "rl:")
+		}
+	})
+
+	t.Run("default 2 parts aligns shrunk 1-part translation to 2 independently switchable parts", func(t *testing.T) {
+		zhTWSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageTraditionalChinese),
+			Title:            "Long Group",
+			Hours:            12,
+			Automatic:        true,
+			CondensedSummary: "繁體濃縮總結。",
+		})
+		enSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageEnglish),
+			Title:            "Long Group",
+			Hours:            12,
+			Automatic:        true,
+			CondensedSummary: "English condensed summary.",
+		})
+
+		zhBlocks := make([]string, 0, 220)
+		enBlocks := make([]string, 0, 220)
+
+		for idx := 1; idx <= 220; idx++ {
+			zhBlocks = append(zhBlocks, fmt.Sprintf("- 【項目 %03d】這是一段比較長的繁體中文詳細討論記錄，用來讓預設語言超過單則 Rich Message 上限。[1](https://t.me/c/123/%d)", idx, idx))
+			enBlocks = append(enBlocks, fmt.Sprintf("- [Item %03d] Concise English summary point. [1](https://t.me/c/123/%d)", idx, idx))
+		}
+
+		zhDetail := strings.Join(zhBlocks, "\n\n")
+		enDetail := strings.Join(enBlocks, "\n\n")
+
+		require.Greater(t, len(zhDetail), RichMessageByteLimit)
+		require.Less(t, len(enDetail), RichMessageByteLimit-5000)
+
+		partVariants, err := ComposeMultilingualRichRecapParts(
+			i18n.LanguageTraditionalChinese,
+			map[string]RichRecapLanguageVariantInput{
+				i18n.LanguageTraditionalChinese: {Summary: zhTWSummary, DetailedSummaries: []string{zhDetail}},
+				i18n.LanguageEnglish:            {Summary: enSummary, DetailedSummaries: []string{enDetail}},
+			},
+			func(partIndex int) (string, error) {
+				return fmt.Sprintf("multi_%d", partIndex), nil
+			},
+		)
+		require.NoError(t, err)
+		require.Len(t, partVariants, 2)
+
+		for idx, part := range partVariants {
+			wantToken := fmt.Sprintf("multi_%d", idx)
+			require.Equal(t, wantToken, part.Token)
+			require.Equal(t, part.Variants[i18n.LanguageTraditionalChinese], part.DefaultMessage)
+			require.Len(t, part.Variants, 2)
+
+			// Degraded 2-language rotation: zh-TW <-> en with each part's own token.
+			require.Contains(t, part.Variants[i18n.LanguageTraditionalChinese], fmt.Sprintf(`data="rl:%s:en">🔄 English</tg-button>`, wantToken))
+			require.Contains(t, part.Variants[i18n.LanguageEnglish], fmt.Sprintf(`data="rl:%s:zh-TW">🔄 繁體中文</tg-button>`, wantToken))
+
+			for lang, body := range part.Variants {
+				requireValidRichRecapMessages(t, []string{body})
+				plain := RichMarkdownToPlainText(body)
+				require.NotEmpty(t, SplitPlainText(plain, tgbot.MessageLengthLimit), "part %d lang %s", idx, lang)
+				require.NotContains(t, plain, "tg-button")
+				require.NotContains(t, plain, "rl:")
+			}
+		}
+
+		// Both aligned English parts carry distinct sections of the English detail.
+		require.Contains(t, partVariants[0].Variants[i18n.LanguageEnglish], "[Item 001]")
+		require.Contains(t, partVariants[1].Variants[i18n.LanguageEnglish], "[Item 220]")
+	})
+
+	t.Run("default 2 parts aligns both 1-part and 3-part variants to 2 parts", func(t *testing.T) {
+		zhTWSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageTraditionalChinese),
+			Title:            "Mega Group",
+			Hours:            24,
+			Automatic:        true,
+			CondensedSummary: "繁體濃縮總結。",
+		})
+		enSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageEnglish),
+			Title:            "Mega Group",
+			Hours:            24,
+			Automatic:        true,
+			CondensedSummary: "English condensed summary.",
+		})
+		zhCNSummary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageSimplifiedChinese),
+			Title:            "Mega Group",
+			Hours:            24,
+			Automatic:        true,
+			CondensedSummary: "简体浓缩总结。",
+		})
+
+		zhTWDetail := "## 主題\n\n" + strings.Repeat("繁體中文討論段落內容。", 1100)                  // ~36 KB -> 2 parts
+		enDetail := "## Topic\n\n" + strings.Repeat("Short English note. ", 600)         // ~12 KB -> 1 part
+		zhCNDetail := "## 主题\n\n" + strings.Repeat("这是一段非常长的简体中文讨论内容，用来模拟译文膨胀到三段。", 750) // ~74 KB -> 3 parts
+
+		partVariants, err := ComposeMultilingualRichRecapParts(
+			i18n.LanguageTraditionalChinese,
+			map[string]RichRecapLanguageVariantInput{
+				i18n.LanguageTraditionalChinese: {Summary: zhTWSummary, DetailedSummaries: []string{zhTWDetail}},
+				i18n.LanguageEnglish:            {Summary: enSummary, DetailedSummaries: []string{enDetail}},
+				i18n.LanguageSimplifiedChinese:  {Summary: zhCNSummary, DetailedSummaries: []string{zhCNDetail}},
+			},
+			func(partIndex int) (string, error) {
+				return fmt.Sprintf("mega_%d", partIndex), nil
+			},
+		)
+		require.NoError(t, err)
+		require.Len(t, partVariants, 2)
+
+		for idx, part := range partVariants {
+			wantToken := fmt.Sprintf("mega_%d", idx)
+			require.Equal(t, wantToken, part.Token)
+			require.Len(t, part.Variants, 3)
+			require.Contains(t, part.Variants[i18n.LanguageTraditionalChinese], fmt.Sprintf(`data="rl:%s:zh-CN">🔄 简体中文</tg-button>`, wantToken))
+			require.Contains(t, part.Variants[i18n.LanguageSimplifiedChinese], fmt.Sprintf(`data="rl:%s:en">🔄 English</tg-button>`, wantToken))
+			require.Contains(t, part.Variants[i18n.LanguageEnglish], fmt.Sprintf(`data="rl:%s:zh-TW">🔄 繁體中文</tg-button>`, wantToken))
+
+			for lang, body := range part.Variants {
+				requireValidRichRecapMessages(t, []string{body})
+				plain := RichMarkdownToPlainText(body)
+				require.NotEmpty(t, SplitPlainText(plain, tgbot.MessageLengthLimit), "part %d lang %s", idx, lang)
+			}
+		}
+	})
+
+	t.Run("rejects invalid arguments and overlong tokens cleanly", func(t *testing.T) {
+		summary := RichRecapSummary{intro: "# Recap", condensed: "Brief"}
+
+		_, err := ComposeRichRecapMessagesAligned(summary, nil, 0, i18n.LanguageEnglish, []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}, nil)
+		require.Error(t, err)
+
+		_, err = ComposeRichRecapMessagesAligned(summary, nil, 2, i18n.LanguageEnglish, []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}, []string{"only_one"})
+		require.Error(t, err)
+
+		_, err = ComposeMultilingualRichRecapParts("fr", map[string]RichRecapLanguageVariantInput{}, nil)
+		require.Error(t, err)
+
+		_, err = ComposeMultilingualRichRecapParts(i18n.LanguageEnglish, map[string]RichRecapLanguageVariantInput{}, nil)
+		require.Error(t, err)
+
+		twoInputs := map[string]RichRecapLanguageVariantInput{
+			i18n.LanguageEnglish:            {Summary: summary},
+			i18n.LanguageTraditionalChinese: {Summary: summary},
+		}
+
+		_, err = ComposeMultilingualRichRecapParts(i18n.LanguageEnglish, twoInputs, nil)
+		require.Error(t, err)
+
+		// A 58-byte token fits `rl:<tok>:en` (64 bytes) for zh-CN->en, but exceeds
+		// 64 bytes for `rl:<tok>:zh-TW` (67 bytes) and must be rejected.
+		threeInputs := map[string]RichRecapLanguageVariantInput{
+			i18n.LanguageEnglish:            {Summary: summary},
+			i18n.LanguageTraditionalChinese: {Summary: summary},
+			i18n.LanguageSimplifiedChinese:  {Summary: summary},
+		}
+		_, err = ComposeMultilingualRichRecapParts(i18n.LanguageSimplifiedChinese, threeInputs, func(int) (string, error) {
+			return strings.Repeat("t", 58), nil
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("single verified language degrades cleanly without tokens or buttons", func(t *testing.T) {
+		summary := BuildRichRecapSummary(RichRecapSummaryConfig{
+			Locale:           testRecapLocale(t, i18n.LanguageEnglish),
+			Title:            "Solo Group",
+			Hours:            2,
+			Automatic:        true,
+			CondensedSummary: "Only English survived.",
+		})
+
+		tokenCalled := false
+		partVariants, err := ComposeMultilingualRichRecapParts(
+			i18n.LanguageEnglish,
+			map[string]RichRecapLanguageVariantInput{
+				i18n.LanguageEnglish: {Summary: summary, DetailedSummaries: []string{"## Topic\n\nDetails"}},
+			},
+			func(int) (string, error) {
+				tokenCalled = true
+				return "never", nil
+			},
+		)
+		require.NoError(t, err)
+		require.False(t, tokenCalled)
+		require.Len(t, partVariants, 1)
+		require.Empty(t, partVariants[0].Token)
+		require.NotContains(t, partVariants[0].DefaultMessage, "<tg-button-row")
+		require.Equal(t, map[string]string{i18n.LanguageEnglish: partVariants[0].DefaultMessage}, partVariants[0].Variants)
+	})
+
+	t.Run("repacks safely when HTML-escaped per-part token exceeds default button estimate", func(t *testing.T) {
+		allThree := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese, i18n.LanguageSimplifiedChinese}
+		// 50 double-quote characters fit within 64 raw bytes (`rl:` + 50 + `:zh-TW` = 59 bytes),
+		// but HTML-escaping expands each `"` to `&#34;` (+200 bytes beyond unescaped estimate).
+		escapedToken := strings.Repeat(`"`, 50)
+		row, err := BuildRecapLanguageButtonRow(escapedToken, i18n.LanguageEnglish, allThree)
+		require.NoError(t, err)
+		require.Greater(t, len(row), maxUnescapedButtonRowBytes(i18n.LanguageTraditionalChinese))
+
+		detailFoldSize := len(richRecapFold(richRecapDetailedFoldLabel, ""))
+		// Fit inside default unescaped budget, but overflow once escaped row is attached.
+		detailLen := RichMessageByteLimit - detailFoldSize - len("\n\n") - maxUnescapedButtonRowBytes(i18n.LanguageTraditionalChinese)
+		parts, err := ComposeRichRecapMessagesWithLanguageButton(
+			RichRecapSummary{},
+			[]string{strings.Repeat("a", detailLen)},
+			RichRecapLanguageButtonConfig{
+				CurrentLanguage:    i18n.LanguageEnglish,
+				AvailableLanguages: allThree,
+				TokenForPart: func(int) (string, error) {
+					return escapedToken, nil
+				},
+			},
+		)
+		require.NoError(t, err)
+		require.Len(t, parts, 2)
+		requireValidRichRecapMessages(t, parts)
+
+		for idx, part := range parts {
+			require.True(t, strings.HasSuffix(part, "\n\n"+row), "part %d", idx)
+			require.NotEmpty(t, RichMarkdownToPlainText(part))
+		}
+	})
+
+	t.Run("bounds oversized condensed fold and pads tiny variants cleanly", func(t *testing.T) {
+		allTwo := []string{i18n.LanguageEnglish, i18n.LanguageTraditionalChinese}
+
+		oversizedCondensed := RichRecapSummary{
+			intro:     "# Chat recap",
+			condensed: strings.Repeat("界", RichMessageByteLimit/3+200),
+			modelInfo: "- Condensed summary: m1",
+		}
+		bounded, err := ComposeRichRecapMessagesAligned(oversizedCondensed, nil, 1, i18n.LanguageTraditionalChinese, allTwo, []string{"tok_c"})
+		require.NoError(t, err)
+		require.Len(t, bounded, 1)
+		requireValidRichRecapMessages(t, bounded)
+		require.Contains(t, bounded[0], `data="rl:tok_c:en">🔄 English</tg-button>`)
+		require.NotEmpty(t, RichMarkdownToPlainText(bounded[0]))
+
+		tinySummary := RichRecapSummary{intro: "Hi"}
+		padded, err := ComposeRichRecapMessagesAligned(tinySummary, nil, 2, i18n.LanguageEnglish, allTwo, []string{"tok_0", "tok_1"})
+		require.NoError(t, err)
+		require.Len(t, padded, 2)
+		requireValidRichRecapMessages(t, padded)
+		require.Contains(t, padded[0], `data="rl:tok_0:zh-TW">🔄 繁體中文</tg-button>`)
+		require.Contains(t, padded[1], `data="rl:tok_1:zh-TW">🔄 繁體中文</tg-button>`)
+
+		for _, part := range padded {
+			require.Equal(t, "Hi", RichMarkdownToPlainText(part))
+		}
+	})
 }

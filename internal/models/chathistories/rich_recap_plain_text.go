@@ -8,12 +8,16 @@ import (
 )
 
 var (
+	richMarkdownButtonRowPattern    = regexp.MustCompile(`(?is)<tg-button-row\b[^>]*>.*?</tg-button-row>`)
+	richMarkdownButtonPattern       = regexp.MustCompile(`(?is)<tg-button\b[^>]*>.*?</tg-button>`)
+	richMarkdownButtonTagPattern    = regexp.MustCompile(`(?i)</?tg-button(?:-row)?\b[^>]*>`)
 	richMarkdownDetailsOpenPattern  = regexp.MustCompile(`(?i)<details>\s*<summary>([^<]*)</summary>\s*`)
 	richMarkdownURLLinkPattern      = regexp.MustCompile(`\[([^\]\r\n]+)\]\((https?://[^)\s]+)\)`)
 	richMarkdownUserLinkPattern     = regexp.MustCompile(`\[((?:\\.|[^\]\r\n])*)\]\(tg://user\?id=\d+\)`)
 	richMarkdownHeadingPattern      = regexp.MustCompile(`(?m)^#{1,6}[ \t]+`)
 	richMarkdownQuotePattern        = regexp.MustCompile(`(?m)^[ \t]*>[ \t]?`)
 	plainTextExtraBlankLinesPattern = regexp.MustCompile(`\n(?:[ \t]*\n){2,}`)
+	plainTextTrailingSpacesPattern  = regexp.MustCompile(`(?m)[ \t]+$`)
 	plainTextCitationPattern        = regexp.MustCompile(`\S+[ \t]+\(https?://[^)\s]+\)`)
 	plainTextProtectedSpanPatterns  = []*regexp.Regexp{plainTextCitationPattern}
 )
@@ -23,6 +27,15 @@ var (
 // delivery fallback.
 func RichMarkdownToPlainText(markdown string) string {
 	plain := strings.ReplaceAll(markdown, "\r\n", "\n")
+	plain = strings.ReplaceAll(plain, "\r", "\n")
+
+	// Strip in-bubble Telegram button markup before inline Markdown span
+	// regexes run so underscored callback_data attributes cannot leak or pair
+	// with underscores in recap text.
+	plain = richMarkdownButtonRowPattern.ReplaceAllString(plain, "")
+	plain = richMarkdownButtonPattern.ReplaceAllString(plain, "")
+	plain = richMarkdownButtonTagPattern.ReplaceAllString(plain, "")
+
 	plain = richMarkdownDetailsOpenPattern.ReplaceAllString(plain, "$1\n\n")
 	plain = strings.ReplaceAll(plain, "</details>", "")
 	plain = richMarkdownUserLinkPattern.ReplaceAllString(plain, "$1")
@@ -36,6 +49,7 @@ func RichMarkdownToPlainText(markdown string) string {
 		plain = pattern.ReplaceAllString(plain, "$1")
 	}
 
+	plain = plainTextTrailingSpacesPattern.ReplaceAllString(plain, "")
 	// Removing the tags between sibling folds leaves runs of blank lines;
 	// keep a single blank line between paragraphs.
 	plain = plainTextExtraBlankLinesPattern.ReplaceAllString(plain, "\n\n")

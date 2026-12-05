@@ -235,6 +235,7 @@ modules:
         modelInfo:
           condensedLine: "Condensed summary: {{ .Model }}"
           detailedLine: "Detailed summary: {{ .Model }}"
+          translationLine: "Translation model: {{ .Model }}"
           checkLine: "Check model: {{ .Model }}"
           unavailable: Unavailable
           notConfigured: Not configured

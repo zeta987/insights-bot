@@ -128,6 +128,20 @@ func formatModelNames(locale RecapLocale, names []string) string {
 // the title. The conditional Check repair remains visible without implying
 // that it ran for every recap.
 func BuildRichRecapModelInfo(locale RecapLocale, condensedTrace *openai.CondensedExecutionTrace, recapTrace *openai.RecapExecutionTrace) string {
+	return BuildRichRecapModelInfoWithTranslations(locale, condensedTrace, recapTrace, nil)
+}
+
+// BuildRichRecapModelInfoWithTranslations renders model provenance in locale
+// including optional translation execution traces. When at least one non-nil
+// translation trace is provided, a localized translation model line is added
+// and used CHECK_MODEL executions from condensed and translation checks are
+// merged into the check model line.
+func BuildRichRecapModelInfoWithTranslations(
+	locale RecapLocale,
+	condensedTrace *openai.CondensedExecutionTrace,
+	recapTrace *openai.RecapExecutionTrace,
+	translationTraces []*openai.TranslationExecutionTrace,
+) string {
 	unavailable := locale.T("modules.telegram.recap.richRecap.modelInfo.unavailable")
 
 	condensedModel := unavailable
@@ -136,6 +150,7 @@ func BuildRichRecapModelInfo(locale RecapLocale, condensedTrace *openai.Condense
 		if condensedTrace.Check.Succeeded && generation.BackupUsed && strings.TrimSpace(generation.BackupUsedModel) != "" {
 			generation.BackupSucceeded = true
 		}
+
 		condensedModel = formatModelNames(locale, generationModelNames(&generation))
 	}
 
@@ -144,19 +159,112 @@ func BuildRichRecapModelInfo(locale RecapLocale, condensedTrace *openai.Condense
 		detailModel = formatModelNames(locale, generationModelNames(&recapTrace.Generation))
 	}
 
-	checkModel := unavailable
-	if condensedTrace != nil {
-		checkModel = strings.TrimSpace(condensedTrace.Check.Generation.PrimaryModel)
-		if checkModel == "" {
-			checkModel = locale.T("modules.telegram.recap.richRecap.modelInfo.notConfigured")
-		} else if condensedTrace.Check.Attempted {
-			checkModel = formatModelNames(locale, generationModelNames(&condensedTrace.Check.Generation))
+	nonNilTranslations := make([]*openai.TranslationExecutionTrace, 0, len(translationTraces))
+
+	for _, trace := range translationTraces {
+		if trace != nil {
+			nonNilTranslations = append(nonNilTranslations, trace)
 		}
 	}
 
-	return strings.Join([]string{
-		"- " + locale.T("modules.telegram.recap.richRecap.modelInfo.condensedLine", i18n.M{"Model": EscapeRichMarkdownText(condensedModel)}),
-		"- " + locale.T("modules.telegram.recap.richRecap.modelInfo.detailedLine", i18n.M{"Model": EscapeRichMarkdownText(detailModel)}),
-		"- " + locale.T("modules.telegram.recap.richRecap.modelInfo.checkLine", i18n.M{"Model": EscapeRichMarkdownText(checkModel)}),
-	}, "\n")
+	checks := make([]*openai.ConditionalModelExecutionTrace, 0, len(nonNilTranslations)+1)
+	if condensedTrace != nil {
+		checks = append(checks, &condensedTrace.Check)
+	}
+
+	for _, trace := range nonNilTranslations {
+		checks = append(checks, &trace.Check)
+	}
+
+	checkModel := formatCheckModelInfo(locale, checks)
+
+	lines := make([]string, 0, 4)
+	lines = append(lines,
+		"- "+locale.T("modules.telegram.recap.richRecap.modelInfo.condensedLine", i18n.M{"Model": EscapeRichMarkdownText(condensedModel)}),
+		"- "+locale.T("modules.telegram.recap.richRecap.modelInfo.detailedLine", i18n.M{"Model": EscapeRichMarkdownText(detailModel)}),
+	)
+
+	if len(nonNilTranslations) > 0 {
+		translationModel := formatTranslationModelInfo(locale, nonNilTranslations)
+		lines = append(lines, "- "+locale.T("modules.telegram.recap.richRecap.modelInfo.translationLine", i18n.M{"Model": EscapeRichMarkdownText(translationModel)}))
+	}
+
+	lines = append(lines, "- "+locale.T("modules.telegram.recap.richRecap.modelInfo.checkLine", i18n.M{"Model": EscapeRichMarkdownText(checkModel)}))
+
+	return strings.Join(lines, "\n")
+}
+
+func formatTranslationModelInfo(locale RecapLocale, traces []*openai.TranslationExecutionTrace) string {
+	usedModels := make([]string, 0, len(traces))
+
+	for _, trace := range traces {
+		for _, name := range translationGenerationModelNames(trace) {
+			usedModels = appendUniqueModelName(usedModels, name)
+		}
+	}
+
+	return formatModelNames(locale, usedModels)
+}
+
+func translationGenerationModelNames(trace *openai.TranslationExecutionTrace) []string {
+	if trace == nil {
+		return nil
+	}
+
+	if trace.Check.Attempted && !trace.Check.Succeeded &&
+		strings.TrimSpace(trace.Generation.PrimaryUsedModel) == "" &&
+		(!trace.Generation.BackupUsed || !trace.Generation.BackupSucceeded) {
+		return nil
+	}
+
+	return generationModelNames(&trace.Generation)
+}
+
+func formatCheckModelInfo(locale RecapLocale, checks []*openai.ConditionalModelExecutionTrace) string {
+	if len(checks) == 0 {
+		return locale.T("modules.telegram.recap.richRecap.modelInfo.unavailable")
+	}
+
+	configuredPrimaries := make([]string, 0, len(checks))
+	usedModels := make([]string, 0, len(checks))
+	anyAttempted := false
+
+	for _, check := range checks {
+		if check == nil {
+			continue
+		}
+
+		if primary := strings.TrimSpace(check.Generation.PrimaryModel); primary != "" {
+			configuredPrimaries = appendUniqueModelName(configuredPrimaries, primary)
+		}
+
+		if !check.Attempted {
+			continue
+		}
+
+		// A check trace with no primary model configured (for example,
+		// ErrCheckModelNotConfigured before any request) has no execution to
+		// merge unless a resolved model was recorded.
+		if strings.TrimSpace(check.Generation.PrimaryModel) == "" &&
+			strings.TrimSpace(check.Generation.PrimaryUsedModel) == "" &&
+			(!check.Generation.BackupUsed || !check.Generation.BackupSucceeded) {
+			continue
+		}
+
+		anyAttempted = true
+
+		for _, name := range generationModelNames(&check.Generation) {
+			usedModels = appendUniqueModelName(usedModels, name)
+		}
+	}
+
+	if anyAttempted {
+		return formatModelNames(locale, usedModels)
+	}
+
+	if len(configuredPrimaries) == 0 {
+		return locale.T("modules.telegram.recap.richRecap.modelInfo.notConfigured")
+	}
+
+	return formatModelNames(locale, configuredPrimaries)
 }

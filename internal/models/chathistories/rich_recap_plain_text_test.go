@@ -131,3 +131,45 @@ func TestUnescapeRichMarkdownTextReversesEscapeForEveryEscapableCharacter(t *tes
 
 	require.Equal(t, original, UnescapeRichMarkdownText(EscapeRichMarkdownText(original)))
 }
+
+func TestRichMarkdownToPlainTextStripsButtonRowsBeforeInlineSpans(t *testing.T) {
+	rich := strings.Join([]string{
+		"# Chat recap: Ops",
+		"_Automatic **2-hour** recap_",
+		"<details><summary>Condensed summary</summary>\n\nChecked deploy_v2 successfully.\n\n</details>",
+		"<details><summary>Detailed summary</summary>\n\n- Fixed worker_pool bug [1](https://t.me/c/123/45)\n\n</details>",
+		"<details><summary>Model info</summary>\n\n- Condensed summary: gpt\\-6\\.1\\-sol\n\n</details>",
+		"<tg-button-row align=\"left\">\n<tg-button type=\"callback_data\" data=\"rl:tok_part_1:zh-TW\">🔄 繁體中文</tg-button>\n</tg-button-row>",
+	}, "\n\n")
+
+	plain := RichMarkdownToPlainText(rich)
+
+	require.Equal(t, strings.Join([]string{
+		"Chat recap: Ops",
+		"Automatic 2-hour recap",
+		"Condensed summary",
+		"Checked deploy_v2 successfully.",
+		"Detailed summary",
+		"- Fixed worker_pool bug 1 (https://t.me/c/123/45)",
+		"Model info",
+		"- Condensed summary: gpt-6.1-sol",
+	}, "\n\n"), plain)
+	require.NotContains(t, plain, "tg-button")
+	require.NotContains(t, plain, "callback_data")
+	require.NotContains(t, plain, "rl:")
+	require.NotContains(t, plain, "🔄")
+}
+
+func TestRichMarkdownToPlainTextStripsStandaloneAndMultipleButtonElements(t *testing.T) {
+	rich := "Intro text\n\n" +
+		"<tg-button-row align=\"left\">\n<tg-button type=\"callback_data\" data=\"rl:a_1:en\">🔄 English</tg-button>\n</tg-button-row>\n\n" +
+		"Middle content with metric_a <tg-button type=\"callback_data\" data=\"rl:b_2:zh-CN\">🔄 简体中文</tg-button>\n\n" +
+		"<tg-button-row align=\"left\">Trailing text"
+
+	plain := RichMarkdownToPlainText(rich)
+
+	require.Equal(t, "Intro text\n\nMiddle content with metric_a\n\nTrailing text", plain)
+	require.NotContains(t, plain, "tg-button")
+	require.NotContains(t, plain, "callback")
+	require.NotContains(t, plain, "rl:")
+}

@@ -1,13 +1,17 @@
 package chathistories
 
 import (
+	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nekomeowww/insights-bot/pkg/bots/tgbot"
+	"github.com/nekomeowww/insights-bot/pkg/i18n"
 	"github.com/nekomeowww/insights-bot/pkg/types/telegram"
 )
 
@@ -17,6 +21,26 @@ import (
 // with headroom. Counting UTF-16 units let CJK recaps overshoot almost
 // threefold and lose their tail.
 const RichMessageByteLimit = 30000
+
+const (
+	// RecapLanguageCallbackPrefix identifies direct in-bubble language-switch
+	// callback queries (`rl:<token>:<targetLang>`).
+	RecapLanguageCallbackPrefix = "rl:"
+
+	// RecapLanguageCallbackDataMaxBytes enforces Telegram's 64-byte limit on
+	// callback_data payloads.
+	RecapLanguageCallbackDataMaxBytes = 64
+
+	richRecapButtonIcon = "🔄 "
+)
+
+// recapLanguageRotationOrder defines the canonical language cycling sequence
+// (`en -> zh-TW -> zh-CN -> en`).
+var recapLanguageRotationOrder = []string{
+	i18n.LanguageEnglish,
+	i18n.LanguageTraditionalChinese,
+	i18n.LanguageSimplifiedChinese,
+}
 
 // textBudget measures text against a delivery limit in one unit of length.
 type textBudget struct {
@@ -319,7 +343,11 @@ func ResolveRichRecapReferences(
 // message is split into several complete folds, so no message ends inside a
 // <details> element.
 func ComposeRichRecapMessages(summary RichRecapSummary, detailedSummaries []string) []string {
-	packer := richRecapPacker{limit: RichMessageByteLimit}
+	return composeRichRecapMessagesWithLimit(summary, detailedSummaries, RichMessageByteLimit)
+}
+
+func composeRichRecapMessagesWithLimit(summary RichRecapSummary, detailedSummaries []string, limit int) []string {
+	packer := richRecapPacker{limit: limit}
 	labels := summary.labels.withDefaults()
 
 	packer.add("", summary.intro, true)
@@ -329,6 +357,692 @@ func ComposeRichRecapMessages(summary RichRecapSummary, detailedSummaries []stri
 	packer.add(labels.modelInfo, summary.modelInfo, true)
 
 	return packer.finish()
+}
+
+// normalizeAvailableRecapLanguages filters languages to supported canonical
+// codes, deduplicated in canonical rotation order (en -> zh-TW -> zh-CN).
+func normalizeAvailableRecapLanguages(languages []string) []string {
+	present := make(map[string]struct{}, len(recapLanguageRotationOrder))
+
+	for _, lang := range languages {
+		if i18n.IsSupportedUILanguage(lang) {
+			present[lang] = struct{}{}
+		}
+	}
+
+	ordered := make([]string, 0, len(present))
+
+	for _, lang := range recapLanguageRotationOrder {
+		if _, ok := present[lang]; ok {
+			ordered = append(ordered, lang)
+		}
+	}
+
+	return ordered
+}
+
+// NextRecapLanguage returns the next verified language after currentLanguage in
+// the canonical cycle `en -> zh-TW -> zh-CN -> en`. It returns ("", false) when
+// fewer than two verified supported languages are available or currentLanguage
+// is unsupported.
+func NextRecapLanguage(currentLanguage string, availableLanguages []string) (string, bool) {
+	available := normalizeAvailableRecapLanguages(availableLanguages)
+	if len(available) < 2 {
+		return "", false
+	}
+
+	currentIndex := -1
+
+	for idx, lang := range recapLanguageRotationOrder {
+		if lang == currentLanguage {
+			currentIndex = idx
+
+			break
+		}
+	}
+
+	if currentIndex < 0 {
+		return "", false
+	}
+
+	availableSet := make(map[string]struct{}, len(available))
+	for _, lang := range available {
+		availableSet[lang] = struct{}{}
+	}
+
+	cycleLen := len(recapLanguageRotationOrder)
+	for offset := 1; offset < cycleLen; offset++ {
+		candidate := recapLanguageRotationOrder[(currentIndex+offset)%cycleLen]
+		if _, ok := availableSet[candidate]; ok {
+			return candidate, true
+		}
+	}
+
+	return "", false
+}
+
+func isValidRecapLanguageToken(token string) bool {
+	if token == "" {
+		return false
+	}
+
+	for _, r := range token {
+		if r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// BuildRecapLanguageCallbackData formats and validates a direct language-switch
+// callback_data string (`rl:<token>:<targetLanguage>`), enforcing Telegram's
+// 64-byte limit.
+func BuildRecapLanguageCallbackData(token string, targetLanguage string) (string, error) {
+	if !isValidRecapLanguageToken(token) {
+		return "", errors.New("invalid recap language callback token")
+	}
+
+	if !i18n.IsSupportedUILanguage(targetLanguage) {
+		return "", fmt.Errorf("unsupported recap target language %q", targetLanguage)
+	}
+
+	data := RecapLanguageCallbackPrefix + token + ":" + targetLanguage
+	if len(data) > RecapLanguageCallbackDataMaxBytes {
+		return "", fmt.Errorf("recap language callback data exceeds %d bytes (%d)", RecapLanguageCallbackDataMaxBytes, len(data))
+	}
+
+	return data, nil
+}
+
+// ParseRecapLanguageCallbackData validates and splits a `rl:<token>:<targetLang>`
+// callback payload.
+func ParseRecapLanguageCallbackData(data string) (string, string, bool) {
+	if len(data) > RecapLanguageCallbackDataMaxBytes {
+		return "", "", false
+	}
+
+	rest, ok := strings.CutPrefix(data, RecapLanguageCallbackPrefix)
+	if !ok {
+		return "", "", false
+	}
+
+	token, targetLanguage, ok := strings.Cut(rest, ":")
+	if !ok || strings.Contains(targetLanguage, ":") {
+		return "", "", false
+	}
+
+	if !isValidRecapLanguageToken(token) || !i18n.IsSupportedUILanguage(targetLanguage) {
+		return "", "", false
+	}
+
+	return token, targetLanguage, true
+}
+
+// BuildRecapLanguageButtonRow builds the uncollapsed left-aligned in-bubble
+// Telegram Rich Message language-cycling button row for the given token and
+// current language. When fewer than two verified languages are available, it
+// returns an empty string and nil error so callers omit the button row.
+func BuildRecapLanguageButtonRow(token string, currentLanguage string, availableLanguages []string) (string, error) {
+	available := normalizeAvailableRecapLanguages(availableLanguages)
+	if len(available) < 2 {
+		return "", nil
+	}
+
+	nextLanguage, ok := NextRecapLanguage(currentLanguage, available)
+	if !ok {
+		return "", fmt.Errorf("unsupported current recap language %q", currentLanguage)
+	}
+
+	callbackData, err := BuildRecapLanguageCallbackData(token, nextLanguage)
+	if err != nil {
+		return "", err
+	}
+
+	label := richRecapButtonIcon + i18n.UILanguageNativeName(nextLanguage)
+
+	return formatRichRecapButtonRow(callbackData, label), nil
+}
+
+func formatRichRecapButtonRow(callbackData, label string) string {
+	safeLabel := strings.ReplaceAll(label, "\r\n", " ")
+	safeLabel = strings.ReplaceAll(safeLabel, "\r", " ")
+	safeLabel = strings.ReplaceAll(safeLabel, "\n", " ")
+
+	return fmt.Sprintf(
+		"<tg-button-row align=\"left\">\n<tg-button type=\"callback_data\" data=\"%s\">%s</tg-button>\n</tg-button-row>",
+		html.EscapeString(callbackData),
+		html.EscapeString(safeLabel),
+	)
+}
+
+func maxUnescapedButtonRowBytes(nextLanguage string) int {
+	maxData := strings.Repeat("a", RecapLanguageCallbackDataMaxBytes)
+	label := richRecapButtonIcon + i18n.UILanguageNativeName(nextLanguage)
+
+	return len(formatRichRecapButtonRow(maxData, label))
+}
+
+// RichRecapLanguageButtonConfig controls appending an in-bubble language
+// cycling button row to each composed rich recap message while reserving its
+// byte budget inside RichMessageByteLimit.
+type RichRecapLanguageButtonConfig struct {
+	// CurrentLanguage is the canonical language code of the rendered recap.
+	CurrentLanguage string
+	// AvailableLanguages lists the verified available canonical language codes.
+	// When fewer than two verified languages are present, no button is appended.
+	AvailableLanguages []string
+	// Token is embedded in every part when TokenForPart is nil.
+	Token string
+	// TokenForPart returns an independent callback token for each zero-based
+	// part index on multi-part (>30 KB) recaps. When set, it takes precedence
+	// over Token and is called at most once per part.
+	TokenForPart func(partIndex int) (string, error)
+}
+
+// RichRecapLanguageVariantInput supplies the localized summary and detailed
+// sections for one verified language variant of a group recap.
+type RichRecapLanguageVariantInput struct {
+	Summary           RichRecapSummary
+	DetailedSummaries []string
+}
+
+// RichRecapPartVariants holds one delivered rich message part and every
+// verified localized variant sharing that part's callback token.
+type RichRecapPartVariants struct {
+	// Token is the per-part callback token embedded in every variant's cycling
+	// button for this part (empty when fewer than two languages are available).
+	Token string
+	// DefaultMessage is the rendered Rich Markdown for the group's default
+	// language (equal to Variants[defaultLanguage]).
+	DefaultMessage string
+	// Variants maps canonical language code to rendered Rich Markdown for this
+	// part, each within RichMessageByteLimit bytes.
+	Variants map[string]string
+}
+
+// ComposeRichRecapMessagesWithLanguageButton lays out a recap while reserving
+// button-row byte budget inside RichMessageByteLimit so a button row can never
+// flush into a standalone button-only trailing orphan message. When fewer than
+// two verified languages are available, no button row is appended.
+func ComposeRichRecapMessagesWithLanguageButton(
+	summary RichRecapSummary,
+	detailedSummaries []string,
+	button RichRecapLanguageButtonConfig,
+) ([]string, error) {
+	available := normalizeAvailableRecapLanguages(button.AvailableLanguages)
+	if len(available) < 2 {
+		return ComposeRichRecapMessages(summary, detailedSummaries), nil
+	}
+
+	if button.TokenForPart != nil {
+		parts, _, err := composeRichRecapWithPerPartTokens(summary, detailedSummaries, button.CurrentLanguage, available, button.TokenForPart)
+
+		return parts, err
+	}
+
+	buttonRow, err := BuildRecapLanguageButtonRow(button.Token, button.CurrentLanguage, available)
+	if err != nil {
+		return nil, err
+	}
+
+	contentLimit := RichMessageByteLimit - len(richRecapBlockSeparator) - len(buttonRow)
+	if contentLimit < minPackerLimitForSummary(summary) {
+		return nil, errors.New("recap button row leaves insufficient message byte budget")
+	}
+
+	parts := composeRichRecapMessagesWithLimit(summary, detailedSummaries, contentLimit)
+	if len(parts) == 0 {
+		return []string{}, nil
+	}
+
+	result := make([]string, len(parts))
+	for idx, part := range parts {
+		result[idx] = part + richRecapBlockSeparator + buttonRow
+	}
+
+	return result, nil
+}
+
+// ComposeRichRecapMessagesAligned composes one language variant aligned to
+// exact targetParts parts within RichMessageByteLimit, attaching each part's
+// cycling button using tokens[partIndex] when at least two verified languages
+// are available. Variants that expand beyond targetParts are cleanly bounded
+// without breaking folds or links; variants that shrink below targetParts are
+// split evenly across targetParts parts.
+func ComposeRichRecapMessagesAligned(
+	summary RichRecapSummary,
+	detailedSummaries []string,
+	targetParts int,
+	currentLanguage string,
+	availableLanguages []string,
+	tokens []string,
+) ([]string, error) {
+	if targetParts <= 0 {
+		return nil, fmt.Errorf("target recap part count must be positive, got %d", targetParts)
+	}
+
+	available := normalizeAvailableRecapLanguages(availableLanguages)
+	buttonRows := make([]string, 0, targetParts)
+	contentLimit := RichMessageByteLimit
+
+	if len(available) >= 2 {
+		if len(tokens) != targetParts {
+			return nil, fmt.Errorf("expected %d tokens for %d recap parts, got %d", targetParts, targetParts, len(tokens))
+		}
+
+		maxRowBytes := 0
+
+		for _, token := range tokens {
+			row, err := BuildRecapLanguageButtonRow(token, currentLanguage, available)
+			if err != nil {
+				return nil, err
+			}
+
+			buttonRows = append(buttonRows, row)
+			if len(row) > maxRowBytes {
+				maxRowBytes = len(row)
+			}
+		}
+
+		contentLimit = RichMessageByteLimit - len(richRecapBlockSeparator) - maxRowBytes
+		if contentLimit < minPackerLimitForSummary(summary) {
+			return nil, errors.New("recap button row leaves insufficient message byte budget")
+		}
+	}
+
+	bodies := packRichRecapToPartCount(summary, detailedSummaries, targetParts, contentLimit)
+	if len(bodies) == 0 {
+		return []string{}, nil
+	}
+
+	if len(buttonRows) == 0 {
+		return bodies, nil
+	}
+
+	result := make([]string, len(bodies))
+	for idx, body := range bodies {
+		result[idx] = body + richRecapBlockSeparator + buttonRows[idx]
+	}
+
+	return result, nil
+}
+
+// ComposeMultilingualRichRecapParts composes the default-language recap and
+// aligns every other verified language variant to the exact same part count.
+// When at least two verified languages are present, each part receives its own
+// token from tokenForPart and an independent in-bubble cycling button within
+// RichMessageByteLimit. When fewer than two verified languages are present, no
+// buttons are attached and tokenForPart is not invoked.
+func ComposeMultilingualRichRecapParts(
+	defaultLanguage string,
+	inputs map[string]RichRecapLanguageVariantInput,
+	tokenForPart func(partIndex int) (string, error),
+) ([]RichRecapPartVariants, error) {
+	if !i18n.IsSupportedUILanguage(defaultLanguage) {
+		return nil, fmt.Errorf("unsupported default recap language %q", defaultLanguage)
+	}
+
+	defaultInput, ok := inputs[defaultLanguage]
+	if !ok {
+		return nil, fmt.Errorf("missing default recap language %q in inputs", defaultLanguage)
+	}
+
+	rawLanguages := make([]string, 0, len(inputs))
+	for lang := range inputs {
+		rawLanguages = append(rawLanguages, lang)
+	}
+
+	available := normalizeAvailableRecapLanguages(rawLanguages)
+	if len(available) < 2 {
+		defaultParts := ComposeRichRecapMessages(defaultInput.Summary, defaultInput.DetailedSummaries)
+		result := make([]RichRecapPartVariants, len(defaultParts))
+
+		for idx, part := range defaultParts {
+			result[idx] = RichRecapPartVariants{
+				DefaultMessage: part,
+				Variants: map[string]string{
+					defaultLanguage: part,
+				},
+			}
+		}
+
+		return result, nil
+	}
+
+	defaultParts, tokens, err := composeRichRecapWithPerPartTokens(
+		defaultInput.Summary,
+		defaultInput.DetailedSummaries,
+		defaultLanguage,
+		available,
+		tokenForPart,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(defaultParts) == 0 {
+		return []RichRecapPartVariants{}, nil
+	}
+
+	targetParts := len(defaultParts)
+	renderedByLang := make(map[string][]string, len(available))
+	renderedByLang[defaultLanguage] = defaultParts
+
+	for _, lang := range available {
+		if lang == defaultLanguage {
+			continue
+		}
+
+		variantInput := inputs[lang]
+
+		alignedParts, err := ComposeRichRecapMessagesAligned(
+			variantInput.Summary,
+			variantInput.DetailedSummaries,
+			targetParts,
+			lang,
+			available,
+			tokens,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("compose aligned recap variant for %s: %w", lang, err)
+		}
+
+		if len(alignedParts) != targetParts {
+			return nil, fmt.Errorf("recap variant for %s produced %d parts, expected %d", lang, len(alignedParts), targetParts)
+		}
+
+		renderedByLang[lang] = alignedParts
+	}
+
+	result := make([]RichRecapPartVariants, targetParts)
+
+	for idx := range targetParts {
+		variants := make(map[string]string, len(available))
+		for _, lang := range available {
+			variants[lang] = renderedByLang[lang][idx]
+		}
+
+		result[idx] = RichRecapPartVariants{
+			Token:          tokens[idx],
+			DefaultMessage: renderedByLang[defaultLanguage][idx],
+			Variants:       variants,
+		}
+	}
+
+	return result, nil
+}
+
+func composeRichRecapWithPerPartTokens(
+	summary RichRecapSummary,
+	detailedSummaries []string,
+	currentLanguage string,
+	available []string,
+	tokenForPart func(partIndex int) (string, error),
+) ([]string, []string, error) {
+	if tokenForPart == nil {
+		return nil, nil, errors.New("tokenForPart callback is required when language cycling is enabled")
+	}
+
+	nextLanguage, ok := NextRecapLanguage(currentLanguage, available)
+	if !ok {
+		return nil, nil, fmt.Errorf("unsupported current recap language %q", currentLanguage)
+	}
+
+	reserved := len(richRecapBlockSeparator) + maxUnescapedButtonRowBytes(nextLanguage)
+	tokens := make([]string, 0, 1)
+
+	for {
+		contentLimit := RichMessageByteLimit - reserved
+		if contentLimit < minPackerLimitForSummary(summary) {
+			return nil, nil, errors.New("recap button row leaves insufficient message byte budget")
+		}
+
+		parts := composeRichRecapMessagesWithLimit(summary, detailedSummaries, contentLimit)
+		if len(parts) == 0 {
+			return []string{}, []string{}, nil
+		}
+
+		for len(tokens) < len(parts) {
+			token, err := tokenForPart(len(tokens))
+			if err != nil {
+				return nil, nil, fmt.Errorf("generate token for recap part %d: %w", len(tokens), err)
+			}
+
+			tokens = append(tokens, token)
+		}
+
+		rows := make([]string, len(parts))
+		maxRowBytes := 0
+		overflow := false
+
+		for idx, part := range parts {
+			row, err := BuildRecapLanguageButtonRow(tokens[idx], currentLanguage, available)
+			if err != nil {
+				return nil, nil, err
+			}
+
+			rows[idx] = row
+			if len(row) > maxRowBytes {
+				maxRowBytes = len(row)
+			}
+
+			if len(part)+len(richRecapBlockSeparator)+len(row) > RichMessageByteLimit {
+				overflow = true
+			}
+		}
+
+		if !overflow {
+			result := make([]string, len(parts))
+			for idx, part := range parts {
+				result[idx] = part + richRecapBlockSeparator + rows[idx]
+			}
+
+			return result, tokens[:len(parts)], nil
+		}
+
+		newReserved := len(richRecapBlockSeparator) + maxRowBytes
+		if newReserved <= reserved {
+			return nil, nil, errors.New("recap button row exceeds message byte budget")
+		}
+
+		reserved = newReserved
+	}
+}
+
+const richRecapTruncationEllipsis = "…"
+
+func minPackerLimitForSummary(summary RichRecapSummary) int {
+	labels := summary.labels.withDefaults()
+	maxWrapper := 0
+
+	for _, label := range []string{labels.condensed, labels.detailed, labels.modelInfo} {
+		wrapper := len(richRecapFoldOpen(label)) + len(richRecapFoldClose)
+		if wrapper > maxWrapper {
+			maxWrapper = wrapper
+		}
+	}
+
+	return maxWrapper + 64
+}
+
+func allPartsWithinLimit(parts []string, limit int) bool {
+	if len(parts) == 0 {
+		return false
+	}
+
+	for _, part := range parts {
+		if len(part) == 0 || len(part) > limit {
+			return false
+		}
+	}
+
+	return true
+}
+
+func truncateRichMarkdownForBudget(text string, maxBytes int) string {
+	text = normalizeRichMarkdown(text)
+	if text == "" || maxBytes <= 0 {
+		return ""
+	}
+
+	if len(text) <= maxBytes {
+		return text
+	}
+
+	headBudget := maxBytes - len(richRecapTruncationEllipsis)
+	if headBudget <= 0 {
+		return ""
+	}
+
+	head, _ := splitFragmentAtPreferredCut(text, headBudget, utf8ByteBudget, richMarkdownProtectedSpanPatterns)
+	head = strings.TrimRight(head, " \t\n")
+
+	if head == "" || len(head)+len(richRecapTruncationEllipsis) > maxBytes {
+		return ""
+	}
+
+	return head + richRecapTruncationEllipsis
+}
+
+func packRichRecapToPartCount(summary RichRecapSummary, detailedSummaries []string, targetParts int, contentLimit int) []string {
+	bodies := composeRichRecapMessagesWithLimit(summary, detailedSummaries, contentLimit)
+	if len(bodies) == 0 || len(bodies) == targetParts {
+		return bodies
+	}
+
+	if len(bodies) > targetParts {
+		bodies = shrinkRichRecapToPartCount(summary, detailedSummaries, bodies, targetParts, contentLimit)
+	}
+
+	if len(bodies) < targetParts {
+		bodies = expandRichRecapToPartCount(summary, detailedSummaries, bodies, targetParts, contentLimit)
+	}
+
+	return bodies
+}
+
+func binarySearchBoundedRichRecap(
+	text string,
+	targetParts int,
+	contentLimit int,
+	compose func(trimmed string) []string,
+) []string {
+	lo := 0
+	hi := len(text)
+
+	var best []string
+
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidate := compose(truncateRichMarkdownForBudget(text, mid))
+
+		if len(candidate) <= targetParts && allPartsWithinLimit(candidate, contentLimit) {
+			best = candidate
+			lo = mid + 1
+
+			continue
+		}
+
+		hi = mid - 1
+	}
+
+	return best
+}
+
+func shrinkRichRecapToPartCount(
+	summary RichRecapSummary,
+	detailedSummaries []string,
+	current []string,
+	targetParts int,
+	contentLimit int,
+) []string {
+	joinedDetailed := joinRichMarkdownSummaries(detailedSummaries)
+	if joinedDetailed != "" {
+		best := binarySearchBoundedRichRecap(joinedDetailed, targetParts, contentLimit, func(trimmed string) []string {
+			if trimmed == "" {
+				return composeRichRecapMessagesWithLimit(summary, nil, contentLimit)
+			}
+
+			return composeRichRecapMessagesWithLimit(summary, []string{trimmed}, contentLimit)
+		})
+		if len(best) > 0 {
+			return best
+		}
+	}
+
+	if summary.condensed != "" {
+		best := binarySearchBoundedRichRecap(summary.condensed, targetParts, contentLimit, func(trimmed string) []string {
+			trimmedSummary := summary
+			trimmedSummary.condensed = trimmed
+
+			return composeRichRecapMessagesWithLimit(trimmedSummary, nil, contentLimit)
+		})
+		if len(best) > 0 {
+			return best
+		}
+	}
+
+	if summary.intro != "" {
+		best := binarySearchBoundedRichRecap(summary.intro, targetParts, contentLimit, func(trimmed string) []string {
+			trimmedSummary := summary
+			trimmedSummary.condensed = ""
+			trimmedSummary.intro = trimmed
+
+			return composeRichRecapMessagesWithLimit(trimmedSummary, nil, contentLimit)
+		})
+		if len(best) > 0 {
+			return best
+		}
+	}
+
+	return current[:targetParts]
+}
+
+func expandRichRecapToPartCount(
+	summary RichRecapSummary,
+	detailedSummaries []string,
+	current []string,
+	targetParts int,
+	contentLimit int,
+) []string {
+	minLimit := minPackerLimitForSummary(summary)
+	if minLimit > contentLimit {
+		minLimit = contentLimit
+	}
+
+	lo := minLimit
+	hi := contentLimit
+
+	var exactBest []string
+
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidate := composeRichRecapMessagesWithLimit(summary, detailedSummaries, mid)
+
+		if len(candidate) > targetParts || !allPartsWithinLimit(candidate, contentLimit) {
+			lo = mid + 1
+
+			continue
+		}
+
+		if len(candidate) == targetParts {
+			exactBest = candidate
+		}
+
+		hi = mid - 1
+	}
+
+	if len(exactBest) == targetParts {
+		return exactBest
+	}
+
+	padded := append([]string(nil), current...)
+	for len(padded) < targetParts {
+		padded = append(padded, padded[len(padded)-1])
+	}
+
+	return padded
 }
 
 // richRecapPacker fills rich messages section by section, keeping each

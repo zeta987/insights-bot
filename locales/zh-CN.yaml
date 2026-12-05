@@ -237,6 +237,7 @@ modules:
         modelInfo:
           condensedLine: "浓缩总结：{{ .Model }}"
           detailedLine: "详细总结：{{ .Model }}"
+          translationLine: "翻译模型：{{ .Model }}"
           checkLine: "校对模型：{{ .Model }}"
           unavailable: 信息不可用
           notConfigured: 未设置

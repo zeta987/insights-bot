@@ -235,6 +235,7 @@ modules:
         modelInfo:
           condensedLine: "濃縮總結：{{ .Model }}"
           detailedLine: "詳細總結：{{ .Model }}"
+          translationLine: "翻譯模型：{{ .Model }}"
           checkLine: "校對模型：{{ .Model }}"
           unavailable: 無法取得
           notConfigured: 未設定
