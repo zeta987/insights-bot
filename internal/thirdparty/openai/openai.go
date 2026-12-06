@@ -80,6 +80,9 @@ type OpenAIClient struct {
 	// main recap limiter.
 	translationLimiter        ratelimit.Limiter
 	translationRequestTimeout time.Duration
+	// translationCheckRequestTimeout bounds each CHECK_MODEL call that
+	// verifies a translation, separately from translation generation.
+	translationCheckRequestTimeout time.Duration
 }
 
 func parseOpenAIAPIHost(apiHost string) (string, error) {
@@ -175,6 +178,7 @@ func NewClient(enableMetricRecordForTokens bool) func(NewClientParams) (Client, 
 			recapTranslationModelBackup:         translationBackupModels,
 			translationLimiter:                  ratelimit.New(4),
 			translationRequestTimeout:           defaultRecapTranslationRequestTimeout,
+			translationCheckRequestTimeout:      defaultRecapTranslationCheckRequestTimeout,
 		}, nil
 	}
 }

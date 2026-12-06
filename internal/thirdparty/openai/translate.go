@@ -17,7 +17,12 @@ import (
 	"go.uber.org/zap"
 )
 
-const defaultRecapTranslationRequestTimeout = 90 * time.Second
+const (
+	defaultRecapTranslationRequestTimeout = 90 * time.Second
+	// Checking a long recap with many topics ran past 90 seconds on
+	// reasoning check models, so check calls get their own, longer limit.
+	defaultRecapTranslationCheckRequestTimeout = 10 * time.Minute
+)
 
 // ErrCheckModelNotConfigured is returned when recap translation verification
 // cannot run because CHECK_MODEL is not configured.
@@ -90,6 +95,14 @@ func (c *OpenAIClient) recapTranslationRequestTimeout() time.Duration {
 	}
 
 	return defaultRecapTranslationRequestTimeout
+}
+
+func (c *OpenAIClient) recapTranslationCheckRequestTimeout() time.Duration {
+	if c.translationCheckRequestTimeout > 0 {
+		return c.translationCheckRequestTimeout
+	}
+
+	return defaultRecapTranslationCheckRequestTimeout
 }
 
 func (c *OpenAIClient) takeTranslationRateLimit() {
@@ -330,6 +343,7 @@ func (c *OpenAIClient) callTranslationCompletion(
 	model string,
 	messages []openai.ChatCompletionMessage,
 	responseFormat *openai.ChatCompletionResponseFormat,
+	timeout time.Duration,
 ) (openai.ChatCompletionResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return openai.ChatCompletionResponse{}, err
@@ -337,7 +351,7 @@ func (c *OpenAIClient) callTranslationCompletion(
 
 	c.takeTranslationRateLimit()
 
-	callCtx, cancel := context.WithTimeout(ctx, c.recapTranslationRequestTimeout())
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	// Gemini 3.5+ rejects deprecated sampling parameters and unsupported
@@ -373,7 +387,7 @@ func (c *OpenAIClient) callTranslationGenerationOnce(
 	messages []openai.ChatCompletionMessage,
 	operation string,
 ) (recapTranslationPayload, string, openai.Usage, error) {
-	resp, err := c.callTranslationCompletion(ctx, operation, model, messages, recapTranslationResponseFormat())
+	resp, err := c.callTranslationCompletion(ctx, operation, model, messages, recapTranslationResponseFormat(), c.recapTranslationRequestTimeout())
 	if err != nil {
 		return recapTranslationPayload{}, "", openai.Usage{}, err
 	}
@@ -523,7 +537,7 @@ func (c *OpenAIClient) callTranslationCheckOnce(
 	source RecapTranslationRequest,
 	operation string,
 ) (*RecapTranslationResult, string, openai.Usage, error) {
-	resp, err := c.callTranslationCompletion(ctx, operation, model, messages, nil)
+	resp, err := c.callTranslationCompletion(ctx, operation, model, messages, nil, c.recapTranslationCheckRequestTimeout())
 	if err != nil {
 		return nil, "", openai.Usage{}, err
 	}

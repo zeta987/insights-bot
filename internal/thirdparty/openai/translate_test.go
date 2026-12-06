@@ -434,6 +434,104 @@ func TestTranslateRecapEnforcesBoundedTimeoutAndFallsBackToBackup(t *testing.T) 
 	require.Equal(t, "resolved-trans-backup", trace.Generation.BackupUsedModel)
 }
 
+func TestRecapTranslationCheckRequestTimeoutDefaultsToTenMinutes(t *testing.T) {
+	require.Equal(t, 10*time.Minute, (&OpenAIClient{}).recapTranslationCheckRequestTimeout())
+	require.Equal(t, 90*time.Second, (&OpenAIClient{}).recapTranslationRequestTimeout())
+}
+
+func TestTranslateRecapCheckUsesItsOwnTimeout(t *testing.T) {
+	translatedCondensed := "**校對耗時**：校對模型思考較久仍由主模型完成。"
+	translatedDetail := "## 校對\n\n- 校對模型慢慢回應 {{tg-ref:4}}"
+
+	newServer := func(t *testing.T, requestedModels *[]string, mutex *sync.Mutex) *httptest.Server {
+		server := httptest.NewServer(streamChatCompletions(func(writer http.ResponseWriter, request *http.Request) {
+			req := decodeCapturedRequest(t, request)
+
+			mutex.Lock()
+			*requestedModels = append(*requestedModels, req.Decoded.Model)
+			mutex.Unlock()
+
+			if req.Decoded.Model == "check-model" {
+				select {
+				case <-time.After(300 * time.Millisecond):
+				case <-request.Context().Done():
+					return
+				}
+			}
+
+			writer.Header().Set("Content-Type", "application/json")
+			_, err := writer.Write(condensedCompletionBody(
+				"resolved-"+req.Decoded.Model,
+				mustMarshalTranslationJSON(t, translatedCondensed, []string{translatedDetail}),
+			))
+			require.NoError(t, err)
+		}))
+		t.Cleanup(server.Close)
+
+		return server
+	}
+
+	request := RecapTranslationRequest{
+		SourceLanguage: i18n.LanguageEnglish,
+		TargetLanguage: i18n.LanguageTraditionalChinese,
+		Condensed:      "**Slow check**: the check model thinks for a while.",
+		DetailedParts:  []string{"## Check\n\n- The check model answers slowly {{tg-ref:4}}"},
+	}
+
+	t.Run("slow check outlives the generation timeout", func(t *testing.T) {
+		var mutex sync.Mutex
+
+		requestedModels := make([]string, 0, 2)
+		server := newServer(t, &requestedModels, &mutex)
+
+		cli := newTranslationTestClient(server.URL, func(c *OpenAIClient) {
+			c.checkModelNameBackup = "check-backup"
+			c.translationRequestTimeout = 100 * time.Millisecond
+			c.translationCheckRequestTimeout = 5 * time.Second
+		})
+
+		trace := &TranslationExecutionTrace{}
+		result, err := cli.TranslateRecap(WithTranslationExecutionTrace(context.Background(), trace), request)
+		require.NoError(t, err)
+		require.Equal(t, []string{translatedDetail}, result.DetailedParts)
+
+		mutex.Lock()
+		defer mutex.Unlock()
+
+		require.Equal(t, []string{"trans-primary", "check-model"}, requestedModels)
+		require.False(t, trace.Check.Generation.PrimaryFailed)
+		require.False(t, trace.Check.Generation.BackupUsed)
+		require.Equal(t, "resolved-check-model", trace.Check.Generation.PrimaryUsedModel)
+	})
+
+	t.Run("check timeout still bounds a hung check", func(t *testing.T) {
+		var mutex sync.Mutex
+
+		requestedModels := make([]string, 0, 3)
+		server := newServer(t, &requestedModels, &mutex)
+
+		cli := newTranslationTestClient(server.URL, func(c *OpenAIClient) {
+			c.checkModelNameBackup = "check-backup"
+			c.translationRequestTimeout = 5 * time.Second
+			c.translationCheckRequestTimeout = 100 * time.Millisecond
+		})
+
+		trace := &TranslationExecutionTrace{}
+		result, err := cli.TranslateRecap(WithTranslationExecutionTrace(context.Background(), trace), request)
+		require.NoError(t, err)
+		require.Equal(t, []string{translatedDetail}, result.DetailedParts)
+
+		mutex.Lock()
+		defer mutex.Unlock()
+
+		require.Equal(t, []string{"trans-primary", "check-model", "check-backup"}, requestedModels)
+		require.True(t, trace.Check.Generation.PrimaryFailed)
+		require.Contains(t, trace.Check.Generation.PrimaryFailureReason, context.DeadlineExceeded.Error())
+		require.True(t, trace.Check.Generation.BackupSucceeded)
+		require.Equal(t, "check-backup", trace.Check.Generation.BackupRequestedModel)
+	})
+}
+
 func TestTranslateRecapStopsWithoutBackupWhenParentContextCanceled(t *testing.T) {
 	var mutex sync.Mutex
 
