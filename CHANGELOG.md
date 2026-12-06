@@ -1,5 +1,35 @@
 # Changelog / 更新日誌
 
+## v1.2.0 — 2026-12-07
+
+### 正體中文
+
+- 新增多語言回顧：公開傳送到群組的回顧會先翻譯成另外兩種語言（English、繁體中文、简体中文），訊息內附語言按鈕。任何成員點擊後，只有自己會看到換成其他語言的版本，可以繼續切換或切回原語言，群組裡的公開訊息不會改變。翻譯由 `RECAP_TRANSLATION_MODEL_NAME`（預設 `gemini-3.5-flash-lite`）與備援 `RECAP_TRANSLATION_MODEL_NAME_backup` 負責，每份譯文都要通過 `CHECK_MODEL` 校對才會提供；翻譯失敗的語言不會出現在按鈕上，原語言回顧照常傳送。各語言版本存在新的 `recap_language_variants` 資料表，啟動時自動建立。
+- 每個群組可以設定自己的語言：管理員可在 `/configure_recap` 或 `/language` 選擇 English、繁體中文或简体中文，群組內 Bot 的按鈕、訊息與回顧介面都會跟著切換，回顧本身（濃縮總結、詳細總結、校對修復與沿用回顧）也以這個語言產生。群組預設為 English；私訊依使用者的 Telegram App 語言顯示。新增繁體中文語系檔。
+- 刪除的訊息不會進入回顧：設定 `TELEGRAM_API_ID` 與 `TELEGRAM_API_HASH` 後，Bot 會以自己的身分登入 MTProto（只查詢、不接收更新），在每次回顧前向 Telegram 確認哪些已記錄的群組訊息被刪除，並把它們排除在回顧之外。這項檢查只會排除訊息，不會永久改寫紀錄；無法檢查時回顧仍會照常傳送。
+- 回顧只使用編輯後的文字：修正多個會讓編輯前內容留在回顧或被沿用的情況，包括編輯後沒有內容可記錄、沿用回顧、`/recap_forwarded` 的私訊批次、回顧讀取期間發生的編輯，以及群組升級為超級群組時帶過來的訊息；Bot 也一定會訂閱 `edited_message` 更新。
+- 新增事實查證 `RECAP_FACT_CHECK_ENABLED`（預設開啟）：回顧模型可以上網搜尋、讀取公開網頁，查證重大且有時效性的公開說法（例如公眾人物死訊、選舉結果），證據不足時保留不確定性。啟用網路工具的關鍵字只由 Bot 自己的指示加入，聊天內容無法開啟；設為 `0` 可關閉。完全沿用的回顧在傳送前也會重新套用查證規則。
+- 媒體理解新增備援模型 `MEDIA_UNDERSTANDING_MODEL_NAME_backup`：媒體模型呼叫失敗時依序改用備援；仍然失敗，或模型不支援影片時，改為描述縮圖。
+- 回顧版面調整：濃縮總結與模型資訊改為摺疊區塊；移除回顧上的表情回應按鈕，私訊訂閱者只保留取消訂閱按鈕，已傳送回顧上的舊按鈕仍可使用。模型資訊新增「翻譯模型」一行，「校對模型」會合併濃縮總結與各語言翻譯的校對結果。
+- 翻譯校對修正：校對模型把單段詳細總結依標題拆成多段時，會先合併再驗證，不再因段數不符而改用備援模型；校對呼叫的逾時上限從 90 秒放寬為 10 分鐘，翻譯生成維持 90 秒。
+- 指令選單改由程式依已註冊的指令設定，不必再到 BotFather 手動設定；`/language`、`/smr`、`/subscribe_recap` 與 `/unsubscribe_recap` 從選單隱藏，但仍可使用。群組中寫給其他 Bot 的指令（例如 `/recap@other_bot`）與轉發訊息裡的指令不再被執行。
+- 其他修正：歡迎訊息與群組升級通知改用群組語言並修正用詞；`/smr` 的頻率限制訊息現在會正常顯示，未附連結時也不再顯示原始 HTML；Slack 收到無效的 `/smr` 連結時不再 panic；在私訊中解除封鎖 Bot 不再收到群組歡迎訊息；【A】【B】這類群組標題不再被錯誤去除括號；設定選單在出錯或按鈕過期時會保留按鈕並以提示回應。
+- 開發：支援 Telegram Bot API 10.2–10.5 的暫時 Rich Message（ephemeral message）與直接回呼（direct callback）；新增 locale key 與 `en.yaml` 一致性的檢查。
+
+### English
+
+- New multilingual recaps: a recap posted publicly in a group is translated into the other two languages (English, 繁體中文, 简体中文) and carries a language button. When a member taps it, only that member sees the recap in another language, and can keep switching or return to the original; the public message in the group stays as it is. Translation runs on `RECAP_TRANSLATION_MODEL_NAME` (default `gemini-3.5-flash-lite`) with backups in `RECAP_TRANSLATION_MODEL_NAME_backup`, and every translation must pass a `CHECK_MODEL` check before it is offered. A language whose translation fails is left off the button, and the recap in the original language is sent as usual. Language variants are stored in a new `recap_language_variants` table, created automatically at startup.
+- Each group can set its own language: admins choose English, 繁體中文 or 简体中文 from `/configure_recap` or `/language`, and the bot's buttons, messages and recap layout in that group follow it. Recaps themselves (condensed and detailed summaries, check repairs and reused recaps) are also written in that language. Groups start in English; private chats follow the user's Telegram app language. A Traditional Chinese locale file is added.
+- Deleted messages stay out of recaps: with `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` set, the bot logs in to MTProto as itself (query only, no updates) and, before each recap, asks Telegram which recorded group messages were deleted, then leaves them out. The check only excludes messages and never rewrites stored records permanently; when it cannot run, the recap is sent as usual.
+- Recaps use only the edited text: several cases that kept pre-edit text in recaps or in reused recaps are fixed, including edits that leave nothing to record, reused recaps, the private `/recap_forwarded` batch, edits made while a recap reads the chat, and messages carried over when a group is upgraded to a supergroup. The bot also always subscribes to `edited_message` updates.
+- New fact checking with `RECAP_FACT_CHECK_ENABLED` (on by default): recap models can search the web and read public pages to verify consequential, time-sensitive public claims, such as a public figure's death or election results, and keep the uncertainty when the evidence is incomplete. Only the bot's own instruction adds the keyword that turns on web tools, so chat text cannot switch them on; set it to `0` to turn this off. Fully reused recaps also go through the verification rules again before they are sent.
+- Media understanding gains backup models in `MEDIA_UNDERSTANDING_MODEL_NAME_backup`: a failed media model call tries the backups in order, and when they also fail, or the model does not take video, the bot describes the thumbnail instead.
+- Recap layout: the condensed summary and model info are now folded. The reaction buttons are removed from recaps; private subscribers keep only the unsubscribe button, and buttons on recaps already sent keep working. The model info gains a "翻譯模型" (translation model) line, and the "校對模型" (check model) line merges the checks of the condensed summary and of every translation.
+- Translation check fixes: when the check model splits a one-part detailed recap into several parts by heading, the parts are merged before validation instead of failing the part count and falling back to backup models. The time limit for each check call is raised from 90 seconds to 10 minutes; translation generation keeps 90 seconds.
+- The command menu is now set from the registered commands, so it no longer needs to be set by hand in BotFather. `/language`, `/smr`, `/subscribe_recap` and `/unsubscribe_recap` are hidden from the menu but still work. Commands addressed to another bot in a group (such as `/recap@other_bot`) and commands inside forwarded messages are no longer run.
+- Other fixes: welcome messages and the group upgrade notice use the group's language with corrected wording; the `/smr` rate limit message now shows, and `/smr` without a link no longer shows raw HTML; an invalid `/smr` link on Slack no longer panics; unblocking the bot in a private chat no longer sends the group welcome; group titles such as 【A】【B】 no longer lose the wrong brackets; and the settings menus keep their buttons and answer with an alert when an action fails or a button has expired.
+- Development: support for Telegram Bot API 10.2–10.5 ephemeral rich messages and direct callbacks, and a check that locale keys used in code match `en.yaml`.
+
 ## v1.1.0 — 2026-11-16
 
 ### 正體中文
