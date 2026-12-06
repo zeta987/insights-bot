@@ -898,6 +898,42 @@ func TestTranslateRecapRejectsUnrepairableOutputFromCheckModel(t *testing.T) {
 			checkParts:     []string{"   "},
 			wantErrPart:    "detailed_parts[0] is empty",
 		},
+		{
+			name: "empty detailed_parts array for single-part source",
+			sourceReq: RecapTranslationRequest{
+				SourceLanguage: i18n.LanguageEnglish,
+				TargetLanguage: i18n.LanguageTraditionalChinese,
+				Condensed:      "One line.",
+				DetailedParts:  []string{"## A\n\n- B {{tg-ref:1}}"},
+			},
+			checkCondensed: "單行摘要。",
+			checkParts:     []string{},
+			wantErrPart:    "detailed_parts count mismatch: got 0, want 1",
+		},
+		{
+			name: "whitespace-only split detailed_parts for single-part source",
+			sourceReq: RecapTranslationRequest{
+				SourceLanguage: i18n.LanguageEnglish,
+				TargetLanguage: i18n.LanguageTraditionalChinese,
+				Condensed:      "One line.",
+				DetailedParts:  []string{"## A\n\n- B {{tg-ref:1}}"},
+			},
+			checkCondensed: "單行摘要。",
+			checkParts:     []string{"   ", "\n"},
+			wantErrPart:    "detailed_parts[0] is empty",
+		},
+		{
+			name: "multi-part source with extra candidate parts",
+			sourceReq: RecapTranslationRequest{
+				SourceLanguage: i18n.LanguageEnglish,
+				TargetLanguage: i18n.LanguageTraditionalChinese,
+				Condensed:      "One line.",
+				DetailedParts:  []string{"## A\n\n- P1 {{tg-ref:1}}", "## B\n\n- P2 {{tg-ref:2}}"},
+			},
+			checkCondensed: "單行摘要。",
+			checkParts:     []string{"## A\n\n- P1 {{tg-ref:1}}", "## B\n\n- P2 {{tg-ref:2}}", "## C\n\n- P3"},
+			wantErrPart:    "detailed_parts count mismatch: got 3, want 2",
+		},
 	}
 
 	for _, tc := range cases {
@@ -1163,5 +1199,318 @@ func TestTranslateRecapFinalInstructionsCarryNoGatewayTriggers(t *testing.T) {
 	} {
 		require.NotRegexp(t, gatewayWebTriggers, instruction)
 		require.NotRegexp(t, gatewayCodeTriggers, instruction)
+	}
+}
+
+func TestTranslateRecapMergesSplitSinglePartDraftBeforeCheckModel(t *testing.T) {
+	var mutex sync.Mutex
+
+	requestedModels := make([]string, 0, 2)
+
+	var (
+		checkEnvelopeRaw  string
+		genSystemPrompt   string
+		checkSystemPrompt string
+	)
+
+	sourceDetail := "## Topic 1\n\n- Build fix {{tg-ref:1,2}}\n\n" +
+		"## Topic 2\n\n- Cache tuning {{tg-ref:3}}\n\n" +
+		"## Topic 3\n\n- DB migration {{tg-ref:4,5}}\n\n" +
+		"## Topic 4\n\n- Alert cleanup {{tg-ref:6}}\n\n" +
+		"## Topic 5\n\n- Docs update {{tg-ref:7}}\n\n" +
+		"## Topic 6\n\n- Release sign-off {{tg-ref:8,9}}"
+
+	translatedCondensed := "**今日摘要**：涵蓋六項主要討論。"
+	splitDraftParts := []string{
+		"## 主題一\r\n\r\n- 修正建置問題 {{tg-ref:1,2}}  ",
+		"## 主題二\n\n- 調整快取設定 {{tg-ref:3}}",
+		"## 主題三\n\n- 資料庫遷移完成 {{tg-ref:4,5}}",
+		"## 主題四\n\n- 清理舊告警規則 {{tg-ref:6}}",
+		"## 主題五\n\n- 更新操作文件 {{tg-ref:7}}",
+		"  ## 主題六\n\n- 確認版本上線 {{tg-ref:8,9}}",
+	}
+	expectedMergedDetail := "## 主題一\n\n- 修正建置問題 {{tg-ref:1,2}}\n\n" +
+		"## 主題二\n\n- 調整快取設定 {{tg-ref:3}}\n\n" +
+		"## 主題三\n\n- 資料庫遷移完成 {{tg-ref:4,5}}\n\n" +
+		"## 主題四\n\n- 清理舊告警規則 {{tg-ref:6}}\n\n" +
+		"## 主題五\n\n- 更新操作文件 {{tg-ref:7}}\n\n" +
+		"## 主題六\n\n- 確認版本上線 {{tg-ref:8,9}}"
+
+	server := httptest.NewServer(streamChatCompletions(func(writer http.ResponseWriter, request *http.Request) {
+		req := decodeCapturedRequest(t, request)
+
+		mutex.Lock()
+		requestedModels = append(requestedModels, req.Decoded.Model)
+		mutex.Unlock()
+
+		writer.Header().Set("Content-Type", "application/json")
+
+		switch req.Decoded.Model {
+		case "trans-primary":
+			mutex.Lock()
+			genSystemPrompt = req.Decoded.Messages[0].Content
+			mutex.Unlock()
+
+			_, err := writer.Write(condensedCompletionBody(
+				"resolved-trans-primary",
+				mustMarshalTranslationJSON(t, translatedCondensed, splitDraftParts),
+			))
+			require.NoError(t, err)
+		case "check-primary":
+			envelopeRaw := req.Decoded.Messages[1].Content
+
+			mutex.Lock()
+			checkSystemPrompt = req.Decoded.Messages[0].Content
+			checkEnvelopeRaw = envelopeRaw
+			mutex.Unlock()
+
+			var envelope recapTranslationCheckEnvelope
+
+			require.NoError(t, json.Unmarshal([]byte(envelopeRaw), &envelope))
+
+			// Primary check model echoes the draft it received when no issues exist.
+			_, err := writer.Write(condensedCompletionBody(
+				"resolved-check-primary",
+				mustMarshalTranslationJSON(t, envelope.Draft.Condensed, envelope.Draft.DetailedParts),
+			))
+			require.NoError(t, err)
+		default:
+			t.Fatalf("unexpected model requested: %s", req.Decoded.Model)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	cli := newTranslationTestClient(server.URL, func(c *OpenAIClient) {
+		c.checkModelName = "check-primary"
+		c.checkModelNameBackup = "check-backup"
+	})
+
+	trace := &TranslationExecutionTrace{}
+	result, err := cli.TranslateRecap(
+		WithTranslationExecutionTrace(context.Background(), trace),
+		RecapTranslationRequest{
+			SourceLanguage: i18n.LanguageEnglish,
+			TargetLanguage: i18n.LanguageTraditionalChinese,
+			Condensed:      "**Summary**: six main topics covered.",
+			DetailedParts:  []string{sourceDetail},
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, translatedCondensed, result.Condensed)
+	require.Equal(t, []string{expectedMergedDetail}, result.DetailedParts)
+
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	var checkInput recapTranslationCheckEnvelope
+
+	require.NoError(t, json.Unmarshal([]byte(checkEnvelopeRaw), &checkInput))
+	require.Len(t, checkInput.Draft.DetailedParts, 1)
+	require.Equal(t, expectedMergedDetail, checkInput.Draft.DetailedParts[0])
+	require.NotNil(t, checkInput.DetectedIssues)
+	require.Empty(t, checkInput.DetectedIssues)
+
+	for _, systemPrompt := range []string{genSystemPrompt, checkSystemPrompt} {
+		require.Contains(t, systemPrompt, "##")
+		require.Contains(t, systemPrompt, "single string")
+		require.Contains(t, systemPrompt, "separate array elements")
+	}
+
+	require.Equal(t, []string{"trans-primary", "check-primary"}, requestedModels)
+	require.True(t, trace.Check.Attempted)
+	require.True(t, trace.Check.Succeeded)
+	require.False(t, trace.Check.Generation.PrimaryFailed)
+	require.False(t, trace.Check.Generation.BackupUsed)
+}
+
+func TestTranslateRecapMergesAndValidatesSplitSinglePartFromCheckModel(t *testing.T) {
+	sourceDetail := "## Topic 1\n\n- Build fix {{tg-ref:1,2}}\n\n" +
+		"## Topic 2\n\n- Cache tuning {{tg-ref:3}}\n\n" +
+		"## Topic 3\n\n- DB migration {{tg-ref:4}}\n\n" +
+		"## Topic 4\n\n- Release sign-off {{tg-ref:5,6}}"
+
+	translatedCondensed := "**重點整理**：四項討論皆已整理完畢。"
+	validMergedDetail := "## 主題一\n\n- 修正建置問題 {{tg-ref:1,2}}\n\n" +
+		"## 主題二\n\n- 調整快取設定 {{tg-ref:3}}\n\n" +
+		"## 主題三\n\n- 資料庫遷移完成 {{tg-ref:4}}\n\n" +
+		"## 主題四\n\n- 確認版本上線 {{tg-ref:5,6}}"
+
+	t.Run("valid 4-part split collapses to single part without backup", func(t *testing.T) {
+		var mutex sync.Mutex
+
+		requestedModels := make([]string, 0, 2)
+
+		splitCheckParts := []string{
+			"## 主題一\r\n\r\n- 修正建置問題 {{tg-ref:1,2}}",
+			"  ## 主題二\n\n- 調整快取設定 {{tg-ref:3}}  ",
+			"## 主題三\n\n- 資料庫遷移完成 {{tg-ref:4}}",
+			"## 主題四\n\n- 確認版本上線 {{tg-ref:5,6}}\n",
+		}
+
+		server := httptest.NewServer(streamChatCompletions(func(writer http.ResponseWriter, request *http.Request) {
+			req := decodeCapturedRequest(t, request)
+
+			mutex.Lock()
+			requestedModels = append(requestedModels, req.Decoded.Model)
+			mutex.Unlock()
+
+			writer.Header().Set("Content-Type", "application/json")
+
+			switch req.Decoded.Model {
+			case "trans-primary":
+				_, err := writer.Write(condensedCompletionBody(
+					"resolved-trans-primary",
+					mustMarshalTranslationJSON(t, translatedCondensed, []string{validMergedDetail}),
+				))
+				require.NoError(t, err)
+			case "check-primary":
+				_, err := writer.Write(condensedCompletionBody(
+					"resolved-check-primary",
+					mustMarshalTranslationJSON(t, translatedCondensed, splitCheckParts),
+				))
+				require.NoError(t, err)
+			default:
+				t.Fatalf("unexpected model requested: %s", req.Decoded.Model)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		cli := newTranslationTestClient(server.URL, func(c *OpenAIClient) {
+			c.checkModelName = "check-primary"
+			c.checkModelNameBackup = "check-backup"
+		})
+
+		trace := &TranslationExecutionTrace{}
+		result, err := cli.TranslateRecap(
+			WithTranslationExecutionTrace(context.Background(), trace),
+			RecapTranslationRequest{
+				SourceLanguage: i18n.LanguageEnglish,
+				TargetLanguage: i18n.LanguageTraditionalChinese,
+				Condensed:      "**Highlights**: all four topics covered.",
+				DetailedParts:  []string{sourceDetail},
+			},
+		)
+		require.NoError(t, err)
+		require.Equal(t, translatedCondensed, result.Condensed)
+		require.Equal(t, []string{validMergedDetail}, result.DetailedParts)
+
+		mutex.Lock()
+		defer mutex.Unlock()
+
+		require.Equal(t, []string{"trans-primary", "check-primary"}, requestedModels)
+		require.True(t, trace.Check.Attempted)
+		require.True(t, trace.Check.Succeeded)
+		require.False(t, trace.Check.Generation.PrimaryFailed)
+		require.False(t, trace.Check.Generation.BackupUsed)
+	})
+
+	invalidCases := []struct {
+		name           string
+		splitCheckPart []string
+		wantErrPart    string
+	}{
+		{
+			name: "dropped tg-ref marker inside split element triggers backup",
+			splitCheckPart: []string{
+				"## 主題一\n\n- 修正建置問題 {{tg-ref:1,2}}",
+				"## 主題二\n\n- 調整快取設定 {{tg-ref:3}}",
+				"## 主題三\n\n- 資料庫遷移完成",
+				"## 主題四\n\n- 確認版本上線 {{tg-ref:5,6}}",
+			},
+			wantErrPart: "{{tg-ref:4}}",
+		},
+		{
+			name: "disallowed raw HTML inside split element triggers backup",
+			splitCheckPart: []string{
+				"## 主題一\n\n- 修正建置問題 {{tg-ref:1,2}}",
+				"## 主題二\n\n- 調整快取設定<br>完成 {{tg-ref:3}}",
+				"## 主題三\n\n- 資料庫遷移完成 {{tg-ref:4}}",
+				"## 主題四\n\n- 確認版本上線 {{tg-ref:5,6}}",
+			},
+			wantErrPart: "disallowed raw HTML",
+		},
+		{
+			name: "code fence inside split element triggers backup",
+			splitCheckPart: []string{
+				"## 主題一\n\n- 修正建置問題 {{tg-ref:1,2}}",
+				"## 主題二\n\n- 調整快取設定 {{tg-ref:3}}",
+				"## 主題三\n\n```sql\nALTER TABLE t;\n```\n- 資料庫遷移完成 {{tg-ref:4}}",
+				"## 主題四\n\n- 確認版本上線 {{tg-ref:5,6}}",
+			},
+			wantErrPart: "code fence",
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mutex sync.Mutex
+
+			requestedModels := make([]string, 0, 3)
+
+			server := httptest.NewServer(streamChatCompletions(func(writer http.ResponseWriter, request *http.Request) {
+				req := decodeCapturedRequest(t, request)
+
+				mutex.Lock()
+				requestedModels = append(requestedModels, req.Decoded.Model)
+				mutex.Unlock()
+
+				writer.Header().Set("Content-Type", "application/json")
+
+				switch req.Decoded.Model {
+				case "trans-primary":
+					_, err := writer.Write(condensedCompletionBody(
+						"resolved-trans-primary",
+						mustMarshalTranslationJSON(t, translatedCondensed, []string{validMergedDetail}),
+					))
+					require.NoError(t, err)
+				case "check-primary":
+					_, err := writer.Write(condensedCompletionBody(
+						"resolved-check-primary",
+						mustMarshalTranslationJSON(t, translatedCondensed, tc.splitCheckPart),
+					))
+					require.NoError(t, err)
+				case "check-backup":
+					_, err := writer.Write(condensedCompletionBody(
+						"resolved-check-backup",
+						mustMarshalTranslationJSON(t, translatedCondensed, []string{validMergedDetail}),
+					))
+					require.NoError(t, err)
+				default:
+					t.Fatalf("unexpected model requested: %s", req.Decoded.Model)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			cli := newTranslationTestClient(server.URL, func(c *OpenAIClient) {
+				c.checkModelName = "check-primary"
+				c.checkModelNameBackup = "check-backup"
+			})
+
+			trace := &TranslationExecutionTrace{}
+			result, err := cli.TranslateRecap(
+				WithTranslationExecutionTrace(context.Background(), trace),
+				RecapTranslationRequest{
+					SourceLanguage: i18n.LanguageEnglish,
+					TargetLanguage: i18n.LanguageTraditionalChinese,
+					Condensed:      "**Highlights**: all four topics covered.",
+					DetailedParts:  []string{sourceDetail},
+				},
+			)
+			require.NoError(t, err)
+			require.Equal(t, translatedCondensed, result.Condensed)
+			require.Equal(t, []string{validMergedDetail}, result.DetailedParts)
+
+			mutex.Lock()
+			defer mutex.Unlock()
+
+			require.Equal(t, []string{"trans-primary", "check-primary", "check-backup"}, requestedModels)
+			require.True(t, trace.Check.Attempted)
+			require.True(t, trace.Check.Succeeded)
+			require.True(t, trace.Check.Generation.PrimaryFailed)
+			require.Contains(t, trace.Check.Generation.PrimaryFailureReason, tc.wantErrPart)
+			require.NotContains(t, trace.Check.Generation.PrimaryFailureReason, "count mismatch")
+			require.True(t, trace.Check.Generation.BackupUsed)
+			require.True(t, trace.Check.Generation.BackupSucceeded)
+		})
 	}
 }

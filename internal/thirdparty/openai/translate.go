@@ -422,12 +422,17 @@ func (c *OpenAIClient) verifyRecapTranslationWithCheckModel(
 		sourceDetailed = []string{}
 	}
 
-	draftDetailed := draft.DetailedParts
+	draftDetailed := normalizeCandidateDetailedParts(sourceDetailed, draft.DetailedParts)
 	if draftDetailed == nil {
 		draftDetailed = []string{}
 	}
 
-	detectedIssues, _ := validateTranslatedRecap(req, draft)
+	normalizedDraft := recapTranslationPayload{
+		Condensed:     draft.Condensed,
+		DetailedParts: draftDetailed,
+	}
+
+	detectedIssues, _ := validateTranslatedRecap(req, normalizedDraft)
 	if detectedIssues == nil {
 		detectedIssues = []string{}
 	}
@@ -439,10 +444,7 @@ func (c *OpenAIClient) verifyRecapTranslationWithCheckModel(
 			Condensed:     req.Condensed,
 			DetailedParts: sourceDetailed,
 		},
-		Draft: recapTranslationPayload{
-			Condensed:     draft.Condensed,
-			DetailedParts: draftDetailed,
-		},
+		Draft:          normalizedDraft,
 		DetectedIssues: detectedIssues,
 	})
 	if err != nil {
@@ -701,16 +703,39 @@ func validateTranslatedCondensed(sourceCondensed string, candidateCondensed stri
 	return normalized, nil
 }
 
+func normalizeCandidateDetailedParts(sourceParts []string, candidateParts []string) []string {
+	if len(sourceParts) != 1 || len(candidateParts) <= 1 {
+		return candidateParts
+	}
+
+	nonEmpty := make([]string, 0, len(candidateParts))
+
+	for _, part := range candidateParts {
+		normalized := normalizeDetailedMarkdown(part)
+		if normalized != "" {
+			nonEmpty = append(nonEmpty, normalized)
+		}
+	}
+
+	if len(nonEmpty) == 0 {
+		return []string{""}
+	}
+
+	return []string{strings.Join(nonEmpty, "\n\n")}
+}
+
 func validateTranslatedDetailedParts(sourceParts []string, candidateParts []string) ([]string, []string) {
-	if len(candidateParts) != len(sourceParts) {
-		return nil, []string{fmt.Sprintf("detailed_parts count mismatch: got %d, want %d", len(candidateParts), len(sourceParts))}
+	normalizedCandidates := normalizeCandidateDetailedParts(sourceParts, candidateParts)
+
+	if len(normalizedCandidates) != len(sourceParts) {
+		return nil, []string{fmt.Sprintf("detailed_parts count mismatch: got %d, want %d", len(normalizedCandidates), len(sourceParts))}
 	}
 
 	issues := make([]string, 0)
 	normalizedParts := make([]string, len(sourceParts))
 
 	for idx, sourcePart := range sourceParts {
-		normalized := normalizeDetailedMarkdown(candidateParts[idx])
+		normalized := normalizeDetailedMarkdown(normalizedCandidates[idx])
 		normalizedParts[idx] = normalized
 
 		partLabel := fmt.Sprintf("detailed_parts[%d]", idx)
